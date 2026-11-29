@@ -32,7 +32,7 @@ else
   EXTRA_PROPS+=(-Drobolectric.dependency.repo.url=http://127.0.0.1:18080/central -Drobolectric.dependency.repo.id=central)
 fi
 
-TEST_CLASSES="com.taigashinohara.kikkake.LogicTest com.taigashinohara.kikkake.ScreenFlowTest com.taigashinohara.kikkake.ScreenshotTest com.taigashinohara.kikkake.LargeFontScreenshotTest"
+TEST_CLASSES="com.taigashinohara.kikkake.LogicTest com.taigashinohara.kikkake.AutomationRegressionTest com.taigashinohara.kikkake.ScreenFlowTest com.taigashinohara.kikkake.ScreenshotTest com.taigashinohara.kikkake.LargeFontScreenshotTest"
 echo "Running: $TEST_CLASSES"
 # 作業ディレクトリは app/：スクショのゴールデンを src/test/screenshots/ の相対パスで指すため
 cd app

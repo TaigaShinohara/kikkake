@@ -5,6 +5,8 @@ import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.junit4.StateRestorationTester
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
@@ -130,11 +132,31 @@ class ScreenFlowTest {
         rule.onNodeWithText("いつ動かす？").assertIsDisplayed()
         rule.onAllNodesWithText("時刻", substring = true).onFirst().performClick()
         rule.onNodeWithText("次へ").performClick()
-        rule.onAllNodesWithText("通知を出す", substring = true).onFirst().performClick()
         rule.onNodeWithText("次へ").performClick()
         rule.onNodeWithText("名前と条件").performScrollTo().assertIsDisplayed()
         // 作り替えた画面の要：長い条件チップが並んでいること（縦崩れはスクショ側で見る）
         rule.onNodeWithText("電池が◯%以上のとき").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun wizardRetainsOrderedActionsAndParametersWhenRestored() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        seedTestData(ctx, onboardingDone = true, withMacros = false)
+        val actions = listOf(ActionItem(ActionType.NOTIFICATION, "前半"), ActionItem(ActionType.WAIT, "10秒"),
+            ActionItem(ActionType.NOTIFICATION, "後半"))
+        MacroStore(ctx).save(listOf(Macro(4, "順序確認", TriggerType.TIME, "22:00", actions, enabled = false)))
+        val restoration = StateRestorationTester(rule)
+        restoration.setContent { KikkakeTestTheme { KikkakeApp() } }
+        rule.onNodeWithText("マイセット", substring = true).performClick()
+        rule.onNodeWithText("編集").performClick()
+        rule.onNodeWithText("次へ").performClick()
+        rule.onNodeWithText("前半").performTextReplacement("開始")
+        restoration.emulateSavedInstanceStateRestore()
+        rule.onNodeWithText("開始").assertIsDisplayed()
+        rule.onNodeWithText("次へ").performClick()
+        rule.onNodeWithText("保存する").performClick()
+        org.junit.Assert.assertEquals(listOf(actions[0].copy(param = "開始"), actions[1], actions[2]),
+            MacroStore(ctx).load().single().actions)
     }
 
     @Test
@@ -152,7 +174,7 @@ class ScreenFlowTest {
         setApp(onboardingDone = true, withMacros = false)
         rule.onAllNodesWithContentDescription("ブックマーク")[0].performClick()
         rule.onNodeWithText("ブックマーク", substring = true).performClick()
-        rule.onNodeWithText("動画の見すぎストッパー").assertIsDisplayed()
+        rule.onNodeWithText("動画の休憩リマインダー").assertIsDisplayed()
         rule.onNodeWithText("1件").assertIsDisplayed()
     }
 
@@ -165,7 +187,7 @@ class ScreenFlowTest {
         rule.onNodeWithText("その他の設定").assertDoesNotExist()
         rule.onNodeWithText("カスタマイズ").performClick()
         rule.onNodeWithText("AIに聞く の設定").assertIsDisplayed()
-        rule.onNodeWithText("データの管理").assertIsDisplayed()
+        rule.onNodeWithText("データの管理").performScrollTo().assertIsDisplayed()
         rule.onNodeWithText("書き出し").assertIsDisplayed()
         rule.onNodeWithText("読み込み").assertIsDisplayed()
     }
@@ -183,7 +205,7 @@ class ScreenFlowTest {
     fun feed_useTemplate_addsMacroToMySet() {
         setApp(onboardingDone = true, withMacros = true)
         // v2.6.0：起動直後がフィード（ホーム）そのもの
-        rule.onNodeWithText("動画の見すぎストッパー").assertIsDisplayed()
+        rule.onNodeWithText("動画の休憩リマインダー").assertIsDisplayed()
         // フィード側も LazyColumn：画面外カードのボタンは bounds 0 で押せないため、先にカードを画面内へ
         // （v2.13.0で案内文の常時表示を廃止したため、項目 index＝テンプレ index。22時に静かに は 2）
         rule.onNode(hasScrollAction()).performScrollToIndex(2)

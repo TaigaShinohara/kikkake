@@ -57,7 +57,7 @@ enum class ActionType(val icon: String, val label: String, val detail: String, v
     MEMO_SAVE("📝", "メモを保存", "", "記録する"),
     CLIPBOARD_COPY("📋", "コピーする", "", "記録する"),
     LOCATION_NOTIFY("📍", "現在地を知らせる", "", "記録する"),
-    WEATHER_NOTIFY("🌤️", "天気を知らせる", "", "記録する"),
+    WEATHER_NOTIFY("🌤️", "天気を知らせる", "おおよその位置を Open-Meteo に送ります", "記録する"),
     WAIT("⏱️", "少し待つ", "", "その他"),
     WEB_REQUEST("📡", "Webに送る", "URLへGET送信", "上級者向け"),
     REPEAT("🔁", "直前を繰り返す", "直前の動作をもう何回か", "上級者向け"),
@@ -75,6 +75,53 @@ enum class ConstraintType(val label: String) {
 
 data class ActionItem(val type: ActionType, val param: String = "")
 
+internal val ActionType.opensScreen: Boolean
+    get() = when (this) {
+        ActionType.LAUNCH_APP, ActionType.WIFI_PANEL, ActionType.BT_SETTINGS, ActionType.OPEN_URL,
+        ActionType.VIDEO_PLAY, ActionType.PLAYLIST_PLAY, ActionType.CAMERA_OPEN, ActionType.SHARE_TEXT,
+        ActionType.SMS_COMPOSE -> true
+        else -> false
+    }
+
+internal val ActionType.needsRunNotification: Boolean
+    get() = opensScreen || when (this) {
+        ActionType.NOTIFICATION, ActionType.LOCATION_NOTIFY, ActionType.WEATHER_NOTIFY,
+        ActionType.AI_ASK, ActionType.COMMAND_RUN, ActionType.JS_RUN -> true
+        else -> false
+    }
+
+internal val ActionType.needsActivationConfirmation: Boolean
+    get() = this == ActionType.COMMAND_RUN || this == ActionType.JS_RUN || this == ActionType.WEB_REQUEST ||
+        this == ActionType.WEATHER_NOTIFY
+
+internal fun List<ActionItem>.moved(from: Int, to: Int): List<ActionItem> =
+    toMutableList().apply { add(to, removeAt(from)) }
+
+internal fun configurationError(trigger: TriggerType, param: String, actions: List<ActionItem>): String? {
+    val needsApp = trigger == TriggerType.APP_LAUNCH || trigger == TriggerType.APP_CLOSED ||
+        trigger == TriggerType.NOTIFICATION_POSTED
+    val point = param.substringAfter("@", "").substringBefore("@").split(",")
+    val lat = point.getOrNull(0)?.toDoubleOrNull()
+    val lng = point.getOrNull(1)?.toDoubleOrNull()
+    return when {
+        needsApp && param.substringBefore("|").isBlank() -> "きっかけのアプリを選んでください。"
+        (trigger == TriggerType.LOCATION || trigger == TriggerType.SUN_EVENT) &&
+            (lat == null || lng == null || lat !in -90.0..90.0 || lng !in -180.0..180.0) -> "きっかけの場所を設定してください。"
+        trigger == TriggerType.TIME && Logic.readTime(param) == null ->
+            "時刻を設定してください。"
+        actions.isEmpty() -> "やることを1つ以上追加してください。"
+        actions.first().type == ActionType.REPEAT -> "繰り返す動作を先に追加してください。"
+        actions.any { it.type == ActionType.LAUNCH_APP && it.param.isBlank() } -> "起動するアプリを選んでください。"
+        actions.any { it.type in requiredTextActions && it.param.isBlank() } -> "やることの入力欄を確認してください。"
+        else -> null
+    }
+}
+
+private val requiredTextActions = setOf(
+    ActionType.OPEN_URL, ActionType.VIDEO_PLAY, ActionType.PLAYLIST_PLAY, ActionType.WEB_REQUEST,
+    ActionType.AI_ASK, ActionType.COMMAND_RUN, ActionType.JS_RUN
+)
+
 data class Macro(
     val id: Long,
     val name: String,
@@ -88,6 +135,14 @@ data class Macro(
 )
 
 object Logic {
+    fun readTime(param: String): java.time.LocalTime? {
+        val parts = param.substringBefore("@").split(":")
+        if (parts.size > 2) return null
+        val hour = parts.first().toIntOrNull() ?: return null
+        val minute = if (parts.size == 2) parts[1].toIntOrNull() ?: return null else 0
+        return if (hour in 0..23 && minute in 0..59) java.time.LocalTime.of(hour, minute) else null
+    }
+
     // テンプレの「場面」ラベル（v2.15.0）：フィードカードの頭に出す、どこで効くかの短い目印（絵文字＋短語）
     fun sceneOf(t: Template): Pair<String, String> = when (t.trigger) {
         TriggerType.TIME -> {
@@ -252,13 +307,16 @@ data class DayEventSpan(val start: Long, val end: Long, val hasAttendees: Boolea
 // 今日の顔の判定と、おすすめ選び（純粋関数。予定の読み取りは Engine 側）
 object DayLogic {
     // 顔の優先順：誰かと一緒 ＞ 予定が多め ＞ 夜に予定 ＞ 空きが多め
-    fun faceFor(events: List<DayEventSpan>, dayStart: Long): DayFace {
-        val dayEnd = dayStart + 24 * 60 * 60_000L
+    fun faceFor(
+        events: List<DayEventSpan>,
+        dayStart: Long,
+        dayEnd: Long = dayStart + 24 * 60 * 60_000L,
+        eveningStart: Long = dayStart + 18 * 60 * 60_000L
+    ): DayFace {
         val today = events.filter { it.start < dayEnd && it.end > dayStart }
         if (today.any { it.hasAttendees }) return DayFace.TOGETHER
         val busyMin = today.sumOf { (minOf(it.end, dayEnd) - maxOf(it.start, dayStart)).coerceAtLeast(0L) } / 60_000L
         if (today.size >= 3 || busyMin >= 240) return DayFace.BUSY
-        val eveningStart = dayStart + 18 * 60 * 60_000L
         if (today.any { it.start >= eveningStart }) return DayFace.EVENING
         return DayFace.OPEN
     }
@@ -287,21 +345,21 @@ object DayLogic {
     fun stripText(face: DayFace, fromCalendar: Boolean): String = when {
         !fromCalendar -> "今日のおすすめを上に置いたよ（曜日と時間帯から選んだよ）"
         face == DayFace.BUSY -> "今日は予定が多めの日。手早く置けるおすすめを上に置いたよ"
-        face == DayFace.OPEN -> "今日は予定が少なめの日。じっくり系のおすすめを上に置いたよ"
+        face == DayFace.OPEN -> "端末のカレンダーでは予定が少なめ。じっくり系のおすすめを上に置いたよ"
         face == DayFace.EVENING -> "今日は夜に予定がある日。出入りのおすすめを上に置いたよ"
         else -> "今日は誰かと一緒の予定がある日。連絡に効くおすすめを上に置いたよ"
     }
 }
 
 val Templates = listOf(
-    Template("動画の見すぎストッパー", "見すぎストッパー", TriggerType.APP_LAUNCH, "com.google.android.youtube", listOf(ActionItem(ActionType.WAIT, "5分"), ActionItem(ActionType.VIBRATE), ActionItem(ActionType.SPEAK, "そろそろ休憩しよ。目を休めてね")), ConstraintType.NONE, "つい見すぎる動画時間を、スマホ自身に止めてもらう。", badge = "イチオシ", situations = setOf(Situation.QUICK), benefit = "見すぎたら、スマホが止めてくれる"),
+    Template("動画の休憩リマインダー", "見すぎストッパー", TriggerType.APP_LAUNCH, "com.google.android.youtube", listOf(ActionItem(ActionType.WAIT, "5分"), ActionItem(ActionType.VIBRATE), ActionItem(ActionType.SPEAK, "そろそろ休憩しよ。目を休めてね")), ConstraintType.NONE, "YouTubeを開いたあと、5分待って振動と声でひと休みを促します。", badge = "イチオシ", situations = setOf(Situation.QUICK), benefit = "YouTubeを開いたあと、休憩の合図が届く"),
     Template("充電100%で声でお知らせ", "充電完了のお知らせ", TriggerType.BATTERY_RISES, "100%", listOf(ActionItem(ActionType.RING), ActionItem(ActionType.SPEAK, "充電が終わったよ。ケーブルを抜いてね")), ConstraintType.NONE, "挿しっぱなし防止。終わったら、声で呼ばれる。", situations = setOf(Situation.QUICK), benefit = "充電が終わったら、声で呼ばれる"),
     Template("22時に静かに", "夜の静かモード", TriggerType.TIME, "22:00", listOf(ActionItem(ActionType.SILENT), ActionItem(ActionType.BRIGHTNESS_DOWN)), ConstraintType.NONE, "夜中に通知音で起きる事故を、なくす。", situations = setOf(Situation.QUICK), benefit = "夜中に、通知音で起こされなくなる"),
     Template("朝の準備", "朝のお知らせ", TriggerType.TIME, "07:00", listOf(ActionItem(ActionType.VOLUME_UP), ActionItem(ActionType.NOTIFICATION)), ConstraintType.WEEKDAY, "平日の朝、音量を戻して通知でスタート。", situations = setOf(Situation.OUTING), benefit = "平日の朝、音量が戻って一日が始まる"),
-    Template("電池を節約", "電池節約", TriggerType.BATTERY_LOW, "20%", listOf(ActionItem(ActionType.BRIGHTNESS_DOWN), ActionItem(ActionType.NOTIFICATION)), ConstraintType.NONE, "20%を切ったら、自動で節電寄りに切り替える。", situations = setOf(Situation.QUICK), benefit = "電池がピンチの時、自動で節電になる"),
+    Template("電池を節約", "電池節約", TriggerType.BATTERY_LOW, "20%", listOf(ActionItem(ActionType.BRIGHTNESS_DOWN), ActionItem(ActionType.NOTIFICATION)), ConstraintType.NONE, "20%以下になったら明るさを下げて通知します。", situations = setOf(Situation.QUICK), benefit = "電池が少ないと、画面を暗くして知らせる"),
     Template("充電お知らせ", "充電お知らせ", TriggerType.CHARGING_START, "", listOf(ActionItem(ActionType.NOTIFICATION)), ConstraintType.NONE, "充電のはじまりを、通知で確認できる。", situations = setOf(Situation.QUICK), benefit = "充電が始まったか、通知で分かる"),
     Template("ケーブルを抜いたら声で知らせる", "充電のお知らせ", TriggerType.CHARGING_DONE, "", listOf(ActionItem(ActionType.SPEAK), ActionItem(ActionType.NOTIFICATION)), ConstraintType.NONE, "抜いた瞬間に、声と通知でお知らせ。", situations = setOf(Situation.QUICK), benefit = "ケーブルを抜いたら、声で分かる"),
-    Template("ヘッドホンで音楽", "ヘッドホンで音楽", TriggerType.HEADSET, "", listOf(ActionItem(ActionType.MEDIA_PLAY_PAUSE)), ConstraintType.NONE, "つないだら、そのまま再生スタート。", situations = setOf(Situation.OUTING), benefit = "つないだら、すぐ音楽が流れる"),
+    Template("ヘッドホンで音楽", "ヘッドホンで音楽", TriggerType.HEADSET, "", listOf(ActionItem(ActionType.MUSIC_PLAY)), ConstraintType.NONE, "再生できる音楽アプリがある場合に、再生を始めます。", situations = setOf(Situation.OUTING), benefit = "つないだら、すぐ音楽が流れる"),
     Template("朝の支度アシスト", "朝の支度アシスト", TriggerType.TIME, "07:00", listOf(ActionItem(ActionType.WEATHER_NOTIFY), ActionItem(ActionType.SPEAK, "おはよう。今日の天気、通知に出したよ")), ConstraintType.WEEKDAY, "起きたら天気が届く。傘の判断を、家の中で済ませられる。", situations = setOf(Situation.OUTING), benefit = "起きたら、今日の天気が届いている"),
     Template("AIに聞く朝のひとこと", "朝のAIアドバイス", TriggerType.TIME, "07:00", listOf(ActionItem(ActionType.AI_ASK, "今日の天気に合う服装を、一言で教えて"), ActionItem(ActionType.SPEAK, "{ai}")), ConstraintType.WEEKDAY, "AIの答えを、そのまま声で読み上げ。朝の服装選びを肩代わり。", situations = setOf(Situation.OUTING), benefit = "朝、服装の答えが声で届く"),
     Template("帰宅モード", "帰宅モード", TriggerType.WIFI_CONNECTED, "", listOf(ActionItem(ActionType.BRIGHTNESS_UP), ActionItem(ActionType.VOLUME_UP), ActionItem(ActionType.NOTIFICATION, "おかえり。明るさと音量を戻したよ")), ConstraintType.NONE, "家のWi-Fiにつながったら、昼モードに自動で復帰。設定を開く手間が消える。", situations = setOf(Situation.OUTING), benefit = "家に着いたら、明るさと音量が戻っている"),
@@ -334,15 +392,15 @@ val Templates = listOf(
     Template("充電が半分でメモ", "充電メモ", TriggerType.BATTERY_RISES, "50%", listOf(ActionItem(ActionType.MEMO_SAVE, "{time} 電池{battery}%")), ConstraintType.NONE, "充電の進み具合がメモに残る。あとで見ると、充電のクセが分かる。", situations = setOf(Situation.DEEP), benefit = "充電の進み具合が、メモに残る"),
     Template("お昼の姿勢リセット", "姿勢リセット", TriggerType.TIME, "12:15", listOf(ActionItem(ActionType.VIBRATE), ActionItem(ActionType.SPEAK, "背筋を伸ばして、深呼吸しよ")), ConstraintType.WEEKDAY, "平日のお昼、バイブと声で姿勢をリセット。午後の縮こまり防止。", situations = setOf(Situation.QUICK), benefit = "お昼、姿勢をリセットする声がかかる"),
     Template("地図を開いたら現在地", "地図で現在地", TriggerType.APP_LAUNCH, "com.google.android.apps.maps", listOf(ActionItem(ActionType.LOCATION_NOTIFY)), ConstraintType.NONE, "マップを開いたら、今いる場所が通知にも出る。待ち合わせの共有が速くなる。", situations = setOf(Situation.OUTING, Situation.TOGETHER), benefit = "地図を開いたら、今いる場所が通知に出る"),
-    Template("車につながったら地図", "車の地図", TriggerType.BLUETOOTH, "", listOf(ActionItem(ActionType.LAUNCH_APP, "com.google.android.apps.maps")), ConstraintType.NONE, "車のBluetoothがつながった瞬間、地図が開く。出発の流れが止まらない。", situations = setOf(Situation.OUTING), benefit = "車につながったら、地図が開いている"),
+    Template("車につながったら地図", "車の地図", TriggerType.BLUETOOTH, "", listOf(ActionItem(ActionType.LAUNCH_APP, "com.google.android.apps.maps")), ConstraintType.NONE, "車のBluetoothがつながると通知。タップすると地図が開きます。", situations = setOf(Situation.OUTING), benefit = "車につながったら、通知から地図を開ける"),
     Template("会議の通知で予定を仮登録", "会議の仮登録", TriggerType.NOTIFICATION_POSTED, "com.google.android.gm|会議", listOf(ActionItem(ActionType.CALENDAR_ADD, "会議（通知から仮登録）")), ConstraintType.NONE, "「会議」のメールが来たら、予定に仮登録まで自動。あとで直すだけになる。", situations = setOf(Situation.TOGETHER), benefit = "会議メールが来たら、予定に仮登録される"),
     Template("家族のLINEは音つきで", "家族のLINE", TriggerType.NOTIFICATION_POSTED, "jp.naver.line.android|お母さん", listOf(ActionItem(ActionType.RING), ActionItem(ActionType.SPEAK, "お母さんからLINEだよ")), ConstraintType.NONE, "名前で絞って、大事な人の連絡だけ音つきで。名前は編集で変えられる。", situations = setOf(Situation.TOGETHER), benefit = "大事な人のLINEだけ、音つきで気づける"),
     Template("朝のおみくじ", "朝のおみくじ", TriggerType.TIME, "08:30", listOf(ActionItem(ActionType.JS_RUN, "['大吉','中吉','小吉','吉'][Math.floor(Math.random()*4)]")), ConstraintType.NONE, "毎朝のおみくじが通知で届く。JavaScriptで引く、ささやかな運試し。", situations = setOf(Situation.DEEP), benefit = "毎朝、おみくじの結果が届く"),
     Template("午後のほめ言葉", "ほめ言葉", TriggerType.TIME, "15:00", listOf(ActionItem(ActionType.AI_ASK, "がんばっている人を、一言で褒めて"), ActionItem(ActionType.SPEAK, "{ai}")), ConstraintType.WEEKDAY, "平日の午後、AIのほめ言葉が声で届く。あとひと踏ん張りの栄養。", situations = setOf(Situation.DEEP), benefit = "午後のひと踏ん張りに、ほめ言葉が届く"),
     Template("スマホを置く時間", "スマホを置く", TriggerType.TIME, "20:00", listOf(ActionItem(ActionType.WALLPAPER, "ピンク"), ActionItem(ActionType.SPEAK, "スマホは置いて、自分の時間にしよ")), ConstraintType.NONE, "壁紙の色が変わったら、スマホを置く合図。夜の時間を取り戻す。", situations = setOf(Situation.DEEP), benefit = "夜、壁紙が変わったらスマホを置く合図になる"),
     Template("夜の帰宅でライト", "帰宅ライト", TriggerType.LOCATION, "arrive@34.6937,135.5023", listOf(ActionItem(ActionType.FLASHLIGHT), ActionItem(ActionType.NOTIFICATION, "おかえり。ライトをつけたよ")), ConstraintType.NONE, "家の近くに着いたら、ライトが点く。暗い玄関先の足元を照らす。座標は編集で自宅に。", situations = setOf(Situation.OUTING), benefit = "暗い玄関先で、ライトが点いている"),
-    Template("朝のニュースを開く", "朝のニュース", TriggerType.TIME, "07:45", listOf(ActionItem(ActionType.OPEN_URL, "https://news.google.com/")), ConstraintType.WEEKDAY, "平日の朝、ニュースが開いた状態で待っている。世の中チェックの習慣化。", situations = setOf(Situation.DEEP), benefit = "朝、ニュースが開いた状態で待っている"),
-    Template("帰りの電車で読書", "帰りの読書", TriggerType.TIME, "18:45", listOf(ActionItem(ActionType.LAUNCH_APP, "com.amazon.kindle")), ConstraintType.WEEKDAY, "平日の夕方、Kindleが開く。帰りの電車が読書時間に変わる。", situations = setOf(Situation.OUTING), benefit = "帰りの電車が、読書時間になる"),
+    Template("朝のニュースを開く", "朝のニュース", TriggerType.TIME, "07:45", listOf(ActionItem(ActionType.OPEN_URL, "https://news.google.com/")), ConstraintType.WEEKDAY, "平日の朝、通知をタップするとニュースが開く。世の中チェックの習慣化。", situations = setOf(Situation.DEEP), benefit = "朝、通知をタップするとニュースが開く"),
+    Template("帰りの電車で読書", "帰りの読書", TriggerType.TIME, "18:45", listOf(ActionItem(ActionType.LAUNCH_APP, "com.amazon.kindle")), ConstraintType.WEEKDAY, "平日の夕方に通知。タップすると Kindle が開きます。", situations = setOf(Situation.OUTING), benefit = "帰りの電車で、通知から読書を始められる"),
     Template("お昼寝タイマー", "お昼寝タイマー", TriggerType.TIME, "13:00", listOf(ActionItem(ActionType.WAIT, "20分"), ActionItem(ActionType.RING), ActionItem(ActionType.SPEAK, "お昼寝おわり。すっきり起きよ")), ConstraintType.NONE, "20分待ってから鳴らす、昼寝専用の目覚まし。タイマーを掛ける手間なし。", situations = setOf(Situation.DEEP), benefit = "タイマーなしで、20分の昼寝ができる"),
     Template("電池ピンチの助け", "電池ピンチ", TriggerType.BATTERY_LOW, "10%", listOf(ActionItem(ActionType.SPEAK, "電池が10パーセント。充電してね"), ActionItem(ActionType.LOCATION_NOTIFY)), ConstraintType.NONE, "10%を切ったら声で警告＋現在地を通知に残す。万が一の居場所メモにもなる。", situations = setOf(Situation.QUICK), benefit = "電池が10%を切ったら、声で警告される"),
     Template("端末の容量チェック", "容量チェック", TriggerType.TIME, "21:00", listOf(ActionItem(ActionType.COMMAND_RUN, "df -h /data")), ConstraintType.NONE, "コマンド実行で空き容量を通知。実はシェルも動く、上級者向けの本気機能。", situations = setOf(Situation.DEEP), benefit = "夜、空き容量が通知で分かる")
