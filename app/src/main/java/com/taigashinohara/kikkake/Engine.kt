@@ -1,6 +1,19 @@
 package com.taigashinohara.kikkake
 
 import android.app.AlarmManager
+import android.app.AppOpsManager
+import android.content.ActivityNotFoundException
+import android.content.ContentUris
+import android.net.Uri
+import android.provider.CalendarContract
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -35,12 +48,13 @@ import java.util.Calendar
 object Engine {
     const val CHANNEL_ID = "kikkake"
     const val EXTRA_MACRO_ID = "macro_id"
+    const val EXTRA_SCHEDULE = "schedule"
 
     fun ensureChannel(context: Context) {
-        if (Build.VERSION.SDK_INT >= 26) {
-            val nm = context.getSystemService(NotificationManager::class.java)
-            nm.createNotificationChannel(NotificationChannel(CHANNEL_ID, "きっかけ", NotificationManager.IMPORTANCE_DEFAULT).apply { description = "自動化の実行お知らせ" })
-        }
+        val manager = context.getSystemService(NotificationManager::class.java)
+        manager.createNotificationChannel(NotificationChannel(CHANNEL_ID, "きっかけ", NotificationManager.IMPORTANCE_DEFAULT).apply {
+            description = "自動化の実行お知らせ"
+        })
     }
 
     fun hasNotificationPermission(context: Context): Boolean {
@@ -56,10 +70,10 @@ object Engine {
     fun canWriteSettings(context: Context): Boolean = Settings.System.canWrite(context)
 
     fun hasUsageAccess(context: Context): Boolean {
-        val usm = context.getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager
-        val now = System.currentTimeMillis()
-        val stats = usm.queryUsageStats(UsageStatsManager.INTERVAL_DAILY, now - 60_000, now)
-        return stats != null && stats.isNotEmpty()
+        val ops = context.getSystemService(AppOpsManager::class.java)
+        @Suppress("DEPRECATION")
+        val mode = ops.checkOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, android.os.Process.myUid(), context.packageName)
+        return mode == AppOpsManager.MODE_ALLOWED
     }
 
     fun hasLocationPermission(context: Context): Boolean =
@@ -77,11 +91,12 @@ object Engine {
     // 以前はテンプレ51件ぶん missingPermKeys を回すたびに全チェックを繰り返していた。
     data class PermState(
         val notif: Boolean, val dnd: Boolean, val write: Boolean, val exact: Boolean,
-        val usage: Boolean, val location: Boolean, val calendar: Boolean, val bt: Boolean, val notiflisten: Boolean
+        val usage: Boolean, val location: Boolean, val calendar: Boolean, val bt: Boolean, val notiflisten: Boolean,
+        val monitoring: Boolean = true
     )
 
     fun snapshotPermState(context: Context): PermState = PermState(
-        notif = hasNotificationPermission(context),
+        notif = canShowRunNotifications(context),
         dnd = hasDndAccess(context),
         write = canWriteSettings(context),
         exact = canExactAlarm(context),
@@ -89,7 +104,8 @@ object Engine {
         location = hasLocationPermission(context),
         calendar = hasCalendarPermission(context),
         bt = hasBluetoothPermission(context),
-        notiflisten = isNotificationListenerEnabled(context)
+        notiflisten = isNotificationListenerEnabled(context),
+        monitoring = DeviceMonitorService.running.value
     )
 
     // 最後に分かっている現在地（GPS→ネットワークの順）。取れなければ null
@@ -97,8 +113,10 @@ object Engine {
         if (!hasLocationPermission(context)) return null
         return try {
             val lm = context.getSystemService(android.location.LocationManager::class.java)
-            val loc = lm.getLastKnownLocation(android.location.LocationManager.GPS_PROVIDER)
-                ?: lm.getLastKnownLocation(android.location.LocationManager.NETWORK_PROVIDER)
+            val loc = lm.getProviders(true)
+                .mapNotNull { provider -> runCatching { lm.getLastKnownLocation(provider) }.getOrNull() }
+                .filter { android.os.SystemClock.elapsedRealtimeNanos() - it.elapsedRealtimeNanos in 0..TimeUnit.MINUTES.toNanos(15) }
+                .maxByOrNull { it.elapsedRealtimeNanos }
             if (loc != null) loc.latitude to loc.longitude else null
         } catch (e: Exception) { null }
     }
@@ -113,7 +131,7 @@ object Engine {
     fun isCharging(context: Context): Boolean {
         val intent = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED)) ?: return false
         val plugged = intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0)
-        return plugged == BatteryManager.BATTERY_PLUGGED_AC || plugged == BatteryManager.BATTERY_PLUGGED_USB || plugged == BatteryManager.BATTERY_PLUGGED_WIRELESS
+        return plugged != 0
     }
 
     fun isWifiConnected(context: Context): Boolean {
@@ -130,7 +148,7 @@ object Engine {
         val latch = CountDownLatch(1)
         Thread {
             try {
-                val url = rawUrl.trim().let { if (it.startsWith("http://") || it.startsWith("https://")) it else "https://$it" }
+                val url = requireNotNull(webUri(rawUrl)).toString()
                 val conn = java.net.URL(url).openConnection() as java.net.HttpURLConnection
                 conn.connectTimeout = 5000; conn.readTimeout = 5000
                 conn.setRequestProperty("User-Agent", "Kikkake")
@@ -218,17 +236,26 @@ object Engine {
             val proc = ProcessBuilder("/system/bin/sh", "-c", rawCmd).redirectErrorStream(true).start()
             val sb = StringBuilder()
             val reader = Thread {
-                try { proc.inputStream.bufferedReader().forEachLine { synchronized(sb) { if (sb.length < 2000) sb.append(it).append('\n') } } } catch (e: Exception) { }
+                try {
+                    proc.inputStream.reader().use { input ->
+                        val buffer = CharArray(512)
+                        var count = input.read(buffer)
+                        while (count >= 0) {
+                            synchronized(sb) { sb.append(buffer, 0, minOf(count, 2_000 - sb.length)) }
+                            count = input.read(buffer)
+                        }
+                    }
+                } catch (_: java.io.IOException) { }
             }
             reader.start()
             if (!proc.waitFor(15, TimeUnit.SECONDS)) {
-                proc.destroyForcibly(); "時間切れ（15秒で止めました）"
+                proc.destroyForcibly(); null
             } else {
                 try { reader.join(1000) } catch (e: Exception) { }
-                val text = sb.toString().trim()
+                val text = synchronized(sb) { sb.toString().trim() }
                 when {
+                    proc.exitValue() != 0 -> null
                     text.isNotBlank() -> text.take(1000)
-                    proc.exitValue() != 0 -> "コマンドがエラーで終わりました（コード ${proc.exitValue()}）"
                     else -> "（出力なし）"
                 }
             }
@@ -236,89 +263,126 @@ object Engine {
     }
 
     // JavaScript実行（上級者向け）：Rhino の解釈モードで動かし、print と最後の値を返す
-    private fun runJavaScript(script: String): String {
-        if (script.isBlank()) return "（スクリプトが空です）"
-        val out = StringBuilder()
-        var entered = false
-        return try {
-            val cx = org.mozilla.javascript.Context.enter(); entered = true
-            cx.optimizationLevel = -1
-            cx.languageVersion = org.mozilla.javascript.Context.VERSION_ES6
-            val scope = cx.initStandardObjects()
-            val printFn = object : org.mozilla.javascript.Callable {
-                override fun call(c: org.mozilla.javascript.Context, s: org.mozilla.javascript.Scriptable, thisObj: org.mozilla.javascript.Scriptable, args: Array<Any?>): Any? {
-                    out.append(args.joinToString(" ") { org.mozilla.javascript.Context.toString(it) }).append('\n')
-                    return org.mozilla.javascript.Undefined.instance
-                }
+    private fun runJavaScript(script: String): String? {
+        if (script.isBlank()) return null
+        val limit = android.os.SystemClock.elapsedRealtime() + 2_000
+        val factory = object : org.mozilla.javascript.ContextFactory() {
+            override fun makeContext() = super.makeContext().apply {
+                optimizationLevel = -1
+                languageVersion = org.mozilla.javascript.Context.VERSION_ES6
+                instructionObserverThreshold = 10_000
+                setClassShutter { false }
             }
-            org.mozilla.javascript.ScriptableObject.putProperty(scope, "print", printFn)
-            val result = cx.evaluateString(scope, script, "kikkake", 1, null)
-            val tail = if (result == null || result === org.mozilla.javascript.Undefined.instance) "" else org.mozilla.javascript.Context.toString(result)
-            val text = (out.toString() + tail).trim()
-            if (text.isBlank()) "（出力なし）" else text.take(1000)
-        } catch (e: Exception) {
-            "エラー：${e.message}".take(1000)
-        } finally {
-            if (entered) org.mozilla.javascript.Context.exit()
-        }
-    }
 
-    // 動画・プレイリストのリンクを再生アプリで開く
-    private fun openMediaUrl(context: Context, rawUrl: String, video: Boolean): Boolean {
-        val url = rawUrl.trim().let { if (it.startsWith("http://") || it.startsWith("https://")) it else "https://$it" }
-        if (url.length <= 8) return false
-        val uri = android.net.Uri.parse(url)
+            override fun observeInstructionCount(cx: org.mozilla.javascript.Context, instructionCount: Int) {
+                check(android.os.SystemClock.elapsedRealtime() < limit)
+            }
+        }
         return try {
-            val intent = if (video) Intent(Intent.ACTION_VIEW).setDataAndType(uri, "video/*") else Intent(Intent.ACTION_VIEW, uri)
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            context.startActivity(intent); true
-        } catch (e: Exception) {
-            try { context.startActivity(Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); true } catch (e2: Exception) { false }
+            factory.call { cx ->
+                val scope = cx.initSafeStandardObjects()
+                val output = StringBuilder()
+                val print = org.mozilla.javascript.Callable { _, _, _, args ->
+                    for (arg in args) {
+                        if (output.length >= 1_000) break
+                        output.append(org.mozilla.javascript.Context.toString(arg).take(1_000 - output.length))
+                    }
+                    if (output.length < 1_000) output.append('\n')
+                    org.mozilla.javascript.Undefined.instance
+                }
+                org.mozilla.javascript.ScriptableObject.putProperty(scope, "print", print)
+                val result = cx.evaluateString(scope, script, "kikkake", 1, null)
+                if (result != null && result !== org.mozilla.javascript.Undefined.instance && output.length < 1_000) {
+                    output.append(org.mozilla.javascript.Context.toString(result).take(1_000 - output.length))
+                }
+                output.toString().trim().ifBlank { "（出力なし）" }
+            }
+        } catch (_: Exception) {
+            null
         }
     }
 
     fun hasCalendarPermission(context: Context): Boolean =
-        ContextCompat.checkSelfPermission(context, android.Manifest.permission.WRITE_CALENDAR) == PackageManager.PERMISSION_GRANTED
+        hasCalendarReadPermission(context) &&
+            ContextCompat.checkSelfPermission(context, android.Manifest.permission.WRITE_CALENDAR) == PackageManager.PERMISSION_GRANTED
 
     fun hasCalendarReadPermission(context: Context): Boolean =
         ContextCompat.checkSelfPermission(context, android.Manifest.permission.READ_CALENDAR) == PackageManager.PERMISSION_GRANTED
 
-    // 今日と明日の予定の「時刻と参加者の有無」だけを読む（v2.14.0、「今日の顔」の判定用）。
-    // タイトル等の本文は読まない・端末の外に送らない。許可が無い／読めない時は null（呼び出し側は曜日・時間帯の顔に落とす）。
-    // 終日予定は時刻の顔判定に使わないので除く
-    fun readDayEvents(context: Context, dayStart: Long): List<DayEventSpan>? {
+    // 予定の時刻と、自分以外の参加者が入っているかだけを判定する
+    fun readDayEvents(context: Context, dayStart: Long, dayEnd: Long): List<DayEventSpan>? {
         if (!hasCalendarReadPermission(context)) return null
-        val end = dayStart + 2 * 24 * 60 * 60_000L
-        fun query(withAttendee: Boolean): List<DayEventSpan> {
-            val builder = android.provider.CalendarContract.Instances.CONTENT_URI.buildUpon()
-            android.content.ContentUris.appendId(builder, dayStart)
-            android.content.ContentUris.appendId(builder, end)
-            // hasAttendee は Instances の列名文字列で指定する（定数が Kotlin から引けないため）。列が無い端末では例外→参加者なしで再試行する
-            val proj = if (withAttendee) arrayOf(android.provider.CalendarContract.Instances.BEGIN, android.provider.CalendarContract.Instances.END, "hasAttendee", android.provider.CalendarContract.Instances.ALL_DAY)
-                else arrayOf(android.provider.CalendarContract.Instances.BEGIN, android.provider.CalendarContract.Instances.END, android.provider.CalendarContract.Instances.ALL_DAY)
-            val out = mutableListOf<DayEventSpan>()
-            context.contentResolver.query(builder.build(), proj, null, null, null)?.use { c ->
-                while (c.moveToNext()) {
-                    val allDay = c.getInt(if (withAttendee) 3 else 2) == 1
-                    if (allDay) continue
-                    out.add(DayEventSpan(c.getLong(0), c.getLong(1), withAttendee && c.getInt(2) == 1))
+        val resolver = context.contentResolver
+        val uri = CalendarContract.Instances.CONTENT_URI.buildUpon().also {
+            ContentUris.appendId(it, dayStart)
+            ContentUris.appendId(it, dayEnd)
+        }.build()
+        return try {
+            val hasCalendar = resolver.query(
+                CalendarContract.Calendars.CONTENT_URI, arrayOf(CalendarContract.Calendars._ID),
+                "${CalendarContract.Calendars.VISIBLE} = 1", null, null
+            )?.use { it.moveToFirst() } ?: false
+            if (!hasCalendar) return null
+            resolver.query(
+                uri,
+                arrayOf(
+                    CalendarContract.Instances.BEGIN, CalendarContract.Instances.END, CalendarContract.Instances.EVENT_ID,
+                    CalendarContract.Instances.ALL_DAY
+                ),
+                "${CalendarContract.Calendars.VISIBLE} = 1 AND ${CalendarContract.Instances.STATUS} != ?",
+                arrayOf(CalendarContract.Events.STATUS_CANCELED.toString()), null
+            )?.use { cursor ->
+                val attendeeByEvent = mutableMapOf<Long, Boolean>()
+                buildList {
+                    while (cursor.moveToNext()) {
+                        if (cursor.getInt(3) != 0) continue
+                        val eventId = cursor.getLong(2)
+                        val hasOtherAttendee = attendeeByEvent.getOrPut(eventId) {
+                            resolver.query(
+                                CalendarContract.Attendees.CONTENT_URI,
+                                arrayOf(CalendarContract.Attendees._ID),
+                                "${CalendarContract.Attendees.EVENT_ID} = ? AND ${CalendarContract.Attendees.ATTENDEE_RELATIONSHIP} = ? AND ${CalendarContract.Attendees.ATTENDEE_STATUS} != ?",
+                                arrayOf(
+                                    eventId.toString(),
+                                    CalendarContract.Attendees.RELATIONSHIP_ATTENDEE.toString(),
+                                    CalendarContract.Attendees.ATTENDEE_STATUS_DECLINED.toString()
+                                ), null
+                            )?.use { it.moveToFirst() } ?: false
+                        }
+                        add(DayEventSpan(cursor.getLong(0), cursor.getLong(1), hasOtherAttendee))
+                    }
                 }
             }
-            return out
+        } catch (_: RuntimeException) {
+            null
         }
-        return try { query(true) } catch (e: Exception) { try { query(false) } catch (e2: Exception) { null } }
     }
 
     // 通知を1件出す（現在地・天気のアクション用）。成功したら true
-    private fun postNotify(context: Context, macro: Macro, text: String): Boolean {
-        ensureChannel(context)
+    private fun postNotify(context: Context, macro: Macro, text: String, action: PendingIntent? = null): Boolean {
+        if (!canShowRunNotifications(context)) return false
         val notif = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_dialog_info)
             .setContentTitle(macro.name)
             .setContentText(text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+            .setContentIntent(action)
             .setAutoCancel(true).build()
-        return try { NotificationManagerCompat.from(context).notify((macro.id * 10 + 7).toInt(), notif); true } catch (e: SecurityException) { false }
+        return try {
+            NotificationManagerCompat.from(context).notify("macro:${macro.id}", notificationIds.incrementAndGet(), notif)
+            true
+        } catch (_: SecurityException) {
+            false
+        }
+    }
+
+    private val notificationIds = java.util.concurrent.atomic.AtomicInteger((System.currentTimeMillis() % Int.MAX_VALUE).toInt())
+
+    private fun canShowRunNotifications(context: Context): Boolean {
+        if (!hasNotificationPermission(context) || !NotificationManagerCompat.from(context).areNotificationsEnabled()) return false
+        ensureChannel(context)
+        return context.getSystemService(NotificationManager::class.java)
+            .getNotificationChannel(CHANNEL_ID).importance != NotificationManager.IMPORTANCE_NONE
     }
 
     // Open-Meteo（キー不要）で今の天気を取る。失敗したら null
@@ -332,7 +396,9 @@ object Engine {
 
     private fun fetchWeatherSync(lat: Double, lng: Double): String? {
         return try {
-            val url = java.net.URL("https://api.open-meteo.com/v1/forecast?latitude=$lat&longitude=$lng&current=temperature_2m,weather_code")
+            val latitude = "%.2f".format(Locale.ROOT, lat)
+            val longitude = "%.2f".format(Locale.ROOT, lng)
+            val url = java.net.URL("https://api.open-meteo.com/v1/forecast?latitude=$latitude&longitude=$longitude&current=temperature_2m,weather_code")
             val conn = url.openConnection() as java.net.HttpURLConnection
             conn.connectTimeout = 5000; conn.readTimeout = 5000
             val body = conn.inputStream.bufferedReader().readText()
@@ -358,350 +424,353 @@ object Engine {
         return am.canScheduleExactAlarms()
     }
 
-    enum class ExecResult { OK, PARTIAL_OK, BLOCKED_BY_CONSTRAINT, BLOCKED_BY_PERMISSION, NOTHING_RAN }
+    data class ExecResult(val message: String, val status: String)
 
-    fun execute(context: Context, macro: Macro): Boolean {
-        val r = executeInternal(context, macro, ignoreConstraint = false)
-        return r == ExecResult.OK || r == ExecResult.PARTIAL_OK
+    private sealed interface StepResult {
+        data object Done : StepResult
+        data object WaitingForTap : StepResult
+        data class Failed(val reason: String) : StepResult
     }
 
-    fun executeTest(context: Context, macro: Macro): ExecResult = executeInternal(context, macro, ignoreConstraint = true)
-
-    // 実行履歴：成功は「名前|時刻」、失敗は「名前|時刻|F:理由」で直近20件まで残す（UX2-6）
-    private fun recordRun(context: Context, macro: Macro, ok: Boolean, reason: String = "") {
-        val st = StateStore(context)
-        val entry = if (ok) "${macro.name}|${System.currentTimeMillis()}" else "${macro.name}|${System.currentTimeMillis()}|F:$reason"
-        val items = (listOf(entry) + st.runLog.split("\n").filter { it.isNotBlank() }).take(20)
-        st.runLog = items.joinToString("\n")
+    suspend fun execute(context: Context, macro: Macro) {
+        executeInternal(context, macro, manual = false)
     }
 
-    private fun executeInternal(context: Context, macro: Macro, ignoreConstraint: Boolean): ExecResult {
+    suspend fun executeTest(context: Context, macro: Macro): ExecResult = executeInternal(context, macro, manual = true)
+
+    private fun recordRun(context: Context, macro: Macro, status: String, reason: String): ExecResult {
+        StateStore(context).recordRun(macro.name, status, reason)
+        return ExecResult(reason, status)
+    }
+
+    private suspend fun executeInternal(context: Context, macro: Macro, manual: Boolean): ExecResult {
         val cal = Calendar.getInstance()
-        if (!ignoreConstraint && !Logic.constraintOk(macro.constraintType, cal.get(Calendar.DAY_OF_WEEK), cal.get(Calendar.HOUR_OF_DAY))) {
-            recordRun(context, macro, false, when (macro.constraintType) {
-                ConstraintType.WEEKDAY -> "平日だけの条件に合わなかった"
-                ConstraintType.NIGHT -> "夜だけの条件に合わなかった"
-                else -> "条件に合わなかった"
-            })
-            return ExecResult.BLOCKED_BY_CONSTRAINT
+        if (!manual && !Logic.constraintOk(macro.constraintType, cal.get(Calendar.DAY_OF_WEEK), cal.get(Calendar.HOUR_OF_DAY))) {
+            return recordRun(context, macro, "skip", "${macro.constraintType.label}の条件に合いませんでした")
         }
-        if (!ignoreConstraint) {
-            val advFail = when (macro.constraintType) {
-                ConstraintType.BATTERY_ABOVE -> if (batteryLevel(context) >= (macro.constraintParam.toIntOrNull() ?: 50)) null else "電池が${macro.constraintParam}%以上の条件に合わなかった"
-                ConstraintType.WIFI_ON -> if (isWifiConnected(context)) null else "ネット接続中の条件に合わなかった"
-                ConstraintType.CHARGING -> if (isCharging(context)) null else "充電中の条件に合わなかった"
-                else -> null
+        if (!manual) {
+            val matches = when (macro.constraintType) {
+                ConstraintType.BATTERY_ABOVE -> batteryLevel(context) >= (macro.constraintParam.toIntOrNull() ?: 50)
+                ConstraintType.WIFI_ON -> isWifiConnected(context)
+                ConstraintType.CHARGING -> isCharging(context)
+                else -> true
             }
-            if (advFail != null) { recordRun(context, macro, false, advFail); return ExecResult.BLOCKED_BY_CONSTRAINT }
+            if (!matches) return recordRun(context, macro, "skip", "${macro.constraintType.label}の条件に合いませんでした")
         }
-        var anyOk = false
-        var blocked = false
-        val varDate = java.text.SimpleDateFormat("yyyy/MM/dd", Locale.JAPAN).format(java.util.Date())
-        val varTime = java.text.SimpleDateFormat("HH:mm", Locale.JAPAN).format(java.util.Date())
-        val varWeekday = listOf("", "日", "月", "火", "水", "木", "金", "土")[cal.get(Calendar.DAY_OF_WEEK)]
-        val varBattery = batteryLevel(context)
-        var varAi = StateStore(context).lastAiResponse
-        for (raw in Logic.expandRepeats(macro.actions)) {
-            val item = raw.copy(param = Logic.expandVars(raw.param, varDate, varTime, varWeekday, varBattery, varAi))
-            when (item.type) {
-                ActionType.NOTIFICATION -> {
-                    if (!hasNotificationPermission(context)) { blocked = true } else {
-                        ensureChannel(context)
-                        val notif = NotificationCompat.Builder(context, CHANNEL_ID)
-                            .setSmallIcon(android.R.drawable.ic_dialog_info)
-                            .setContentTitle(macro.name)
-                            .setContentText(item.param.ifBlank { "「${macro.name}」を実行しました" })
-                            .setAutoCancel(true).build()
-                        try { NotificationManagerCompat.from(context).notify(macro.id.toInt(), notif); anyOk = true } catch (e: SecurityException) { blocked = true }
+
+        val date = java.text.SimpleDateFormat("yyyy/MM/dd", Locale.JAPAN).format(cal.time)
+        val time = java.text.SimpleDateFormat("HH:mm", Locale.JAPAN).format(cal.time)
+        val weekday = listOf("", "日", "月", "火", "水", "木", "金", "土")[cal.get(Calendar.DAY_OF_WEEK)]
+        val battery = batteryLevel(context)
+        val store = MacroStore(context)
+        val identity = if (manual) null else macro.executionIdentity()
+        var aiAnswer: String? = null
+        var done = 0
+        var waiting = 0
+        val failures = mutableListOf<String>()
+        try {
+            // WorkManager に停止される前に、処理し切れなかった分を履歴に残す
+            withTimeout(9 * 60_000L) {
+                for (raw in Logic.expandRepeats(macro.actions)) {
+                    if (identity != null && store.load().none { it.id == macro.id && it.enabled && it.executionIdentity() == identity }) {
+                        failures += "自動化の編集または停止を検出しました"
+                        break
+                    }
+                    val isCode = raw.type == ActionType.COMMAND_RUN || raw.type == ActionType.JS_RUN
+                    if (!isCode && "{ai}" in raw.param && aiAnswer == null) {
+                        failures += "${raw.type.label}：今回のAIの回答がありません"
+                        continue
+                    }
+                    val item = if (isCode) raw else raw.copy(
+                        param = Logic.expandVars(raw.param, date, time, weekday, battery, aiAnswer.orEmpty())
+                    )
+                    val result = try {
+                        runAction(context, macro, item, manual) { aiAnswer = it }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: SecurityException) {
+                        StepResult.Failed("端末の権限を確認してください")
+                    } catch (_: Exception) {
+                        StepResult.Failed("端末で実行できませんでした")
+                    }
+                    when (result) {
+                        StepResult.Done -> done++
+                        StepResult.WaitingForTap -> waiting++
+                        is StepResult.Failed -> failures += "${item.type.label}：${result.reason}"
                     }
                 }
-                ActionType.VOLUME_UP -> {
-                    val am = context.getSystemService(AudioManager::class.java)
-                    val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
-                    am.setStreamVolume(AudioManager.STREAM_MUSIC, (max * 0.7).toInt(), 0); anyOk = true
-                }
-                ActionType.VOLUME_DOWN -> {
-                    val am = context.getSystemService(AudioManager::class.java)
-                    val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
-                    am.setStreamVolume(AudioManager.STREAM_MUSIC, (max * 0.2).toInt(), 0); anyOk = true
-                }
-                ActionType.BRIGHTNESS_UP -> {
-                    if (!canWriteSettings(context)) { blocked = true } else {
-                        try { Settings.System.putInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS_MODE, Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL); Settings.System.putInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS, 140); anyOk = true } catch (e: Exception) { blocked = true }
-                    }
-                }
-                ActionType.SILENT_OFF -> {
-                    if (!hasDndAccess(context)) { blocked = true } else {
-                        val am = context.getSystemService(AudioManager::class.java)
-                        am.ringerMode = AudioManager.RINGER_MODE_NORMAL; anyOk = true
-                    }
-                }
-                ActionType.BRIGHTNESS_DOWN -> {
-                    if (!canWriteSettings(context)) { blocked = true } else {
-                        try { Settings.System.putInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS_MODE, Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL); Settings.System.putInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS, 30); anyOk = true } catch (e: Exception) { blocked = true }
-                    }
-                }
-                ActionType.SILENT -> {
-                    if (!hasDndAccess(context)) { blocked = true } else {
-                        val am = context.getSystemService(AudioManager::class.java)
-                        am.ringerMode = AudioManager.RINGER_MODE_SILENT; anyOk = true
-                    }
-                }
-                ActionType.LAUNCH_APP -> {
-                    val pkg = item.param
-                    val intent = if (pkg.isNotBlank()) context.packageManager.getLaunchIntentForPackage(pkg) else null
-                    if (intent == null) { blocked = true } else {
-                        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        try { context.startActivity(intent); anyOk = true } catch (e: Exception) { blocked = true }
-                    }
-                }
-                ActionType.SPEAK -> {
-                    // 声が実際に出た時だけ成功にする（UX2-1）。呼び出し側はバックグラウンドスレッド前提
-                    if (speakAloud(context, item.param.ifBlank { "「${macro.name}」を実行しました" })) anyOk = true else blocked = true
-                }
-                ActionType.RING -> {
-                    try {
-                        val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
-                        RingtoneManager.getRingtone(context, uri)?.play(); anyOk = true
-                    } catch (e: Exception) { }
-                }
-                ActionType.MEDIA_PLAY_PAUSE -> {
-                    try {
-                        val am = context.getSystemService(AudioManager::class.java)
-                        am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE))
-                        am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE))
-                        anyOk = true
-                    } catch (e: Exception) { }
-                }
-                ActionType.MEDIA_NEXT -> {
-                    try {
-                        val am = context.getSystemService(AudioManager::class.java)
-                        am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_NEXT))
-                        am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_NEXT))
-                        anyOk = true
-                    } catch (e: Exception) { }
-                }
-                ActionType.DND_ON -> {
-                    if (!hasDndAccess(context)) { blocked = true } else {
-                        val nm = context.getSystemService(NotificationManager::class.java)
-                        nm.setInterruptionFilter(NotificationManager.INTERRUPTION_FILTER_NONE); anyOk = true
-                    }
-                }
-                ActionType.DND_OFF -> {
-                    if (!hasDndAccess(context)) { blocked = true } else {
-                        val nm = context.getSystemService(NotificationManager::class.java)
-                        nm.setInterruptionFilter(NotificationManager.INTERRUPTION_FILTER_ALL); anyOk = true
-                    }
-                }
-                ActionType.VIBRATE -> {
-                    try {
-                        val vib = if (Build.VERSION.SDK_INT >= 31) context.getSystemService(VibratorManager::class.java).defaultVibrator else @Suppress("DEPRECATION") context.getSystemService(Vibrator::class.java)
-                        vib.vibrate(VibrationEffect.createWaveform(longArrayOf(0, 300, 120, 300), -1)); anyOk = true
-                    } catch (e: Exception) { }
-                }
-                ActionType.FLASHLIGHT -> {
-                    try {
-                        val cm = context.getSystemService(CameraManager::class.java)
-                        val id = cm.cameraIdList.firstOrNull { cm.getCameraCharacteristics(it).get(android.hardware.camera2.CameraCharacteristics.FLASH_INFO_AVAILABLE) == true }
-                        if (id != null) {
-                            val st = StateStore(context)
-                            // 保存した状態ではなく実際のライトの状態を読んで切り替える（手動で消された時のずれ防止）
-                            val next = !currentTorchOn(cm, id, st.torchOn)
-                            cm.setTorchMode(id, next); st.torchOn = next; anyOk = true
-                        }
-                    } catch (e: Exception) { }
-                }
-                ActionType.ROTATE_OFF -> {
-                    if (!canWriteSettings(context)) { blocked = true } else {
-                        try { Settings.System.putInt(context.contentResolver, Settings.System.ACCELEROMETER_ROTATION, 0); anyOk = true } catch (e: Exception) { blocked = true }
-                    }
-                }
-                ActionType.ROTATE_ON -> {
-                    if (!canWriteSettings(context)) { blocked = true } else {
-                        try { Settings.System.putInt(context.contentResolver, Settings.System.ACCELEROMETER_ROTATION, 1); anyOk = true } catch (e: Exception) { blocked = true }
-                    }
-                }
-                ActionType.WALLPAPER -> {
-                    try {
-                        val colors = mapOf("黒" to 0xFF212121.toInt(), "白" to 0xFFFAFAFA.toInt(), "ピンク" to 0xFFF8BBD0.toInt(), "水色" to 0xFFB3E5FC.toInt(), "紫" to 0xFFE1BEE7.toInt(), "オレンジ" to 0xFFFFE0B2.toInt())
-                        val bmp = android.graphics.Bitmap.createBitmap(1080, 2400, android.graphics.Bitmap.Config.ARGB_8888)
-                        bmp.eraseColor(colors[item.param] ?: 0xFF212121.toInt())
-                        val wm = android.app.WallpaperManager.getInstance(context)
-                        if (Build.VERSION.SDK_INT >= 24) wm.setBitmap(bmp, null, true, android.app.WallpaperManager.FLAG_SYSTEM or android.app.WallpaperManager.FLAG_LOCK) else @Suppress("DEPRECATION") wm.setBitmap(bmp)
-                        anyOk = true
-                    } catch (e: Exception) { blocked = true }
-                }
-                ActionType.WIFI_PANEL -> {
-                    try {
-                        val intent = if (Build.VERSION.SDK_INT >= 29) Intent(Settings.Panel.ACTION_INTERNET_CONNECTIVITY) else Intent(Settings.ACTION_WIFI_SETTINGS)
-                        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        context.startActivity(intent); anyOk = true
-                    } catch (e: Exception) { blocked = true }
-                }
-                ActionType.BT_SETTINGS -> {
-                    try {
-                        val intent = Intent(Settings.ACTION_BLUETOOTH_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        context.startActivity(intent); anyOk = true
-                    } catch (e: Exception) { blocked = true }
-                }
-                ActionType.OPEN_URL -> {
-                    val raw = item.param.trim()
-                    if (raw.isBlank()) { blocked = true } else {
-                        try {
-                            val url = if (raw.startsWith("http://") || raw.startsWith("https://")) raw else "https://$raw"
-                            context.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); anyOk = true
-                        } catch (e: Exception) { blocked = true }
-                    }
-                }
-                ActionType.SHARE_TEXT -> {
-                    try {
-                        val send = Intent(Intent.ACTION_SEND).apply { type = "text/plain"; putExtra(Intent.EXTRA_TEXT, item.param.ifBlank { macro.name }) }
-                        context.startActivity(Intent.createChooser(send, null).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); anyOk = true
-                    } catch (e: Exception) { blocked = true }
-                }
-                ActionType.SMS_COMPOSE -> {
-                    try {
-                        val intent = Intent(Intent.ACTION_SENDTO, android.net.Uri.parse("smsto:")).apply { putExtra("sms_body", item.param) }
-                        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        context.startActivity(intent); anyOk = true
-                    } catch (e: Exception) { blocked = true }
-                }
-                ActionType.CALENDAR_ADD -> {
-                    if (!hasCalendarPermission(context)) { blocked = true } else {
-                        try {
-                            val cr = context.contentResolver
-                            var calId: Long? = null
-                            cr.query(android.provider.CalendarContract.Calendars.CONTENT_URI, arrayOf(android.provider.CalendarContract.Calendars._ID), "${android.provider.CalendarContract.Calendars.VISIBLE} = 1", null, null)?.use { c -> if (c.moveToFirst()) calId = c.getLong(0) }
-                            val id = calId
-                            if (id == null) { blocked = true } else {
-                                val now = System.currentTimeMillis()
-                                val values = android.content.ContentValues().apply {
-                                    put(android.provider.CalendarContract.Events.CALENDAR_ID, id)
-                                    put(android.provider.CalendarContract.Events.TITLE, item.param.ifBlank { macro.name })
-                                    put(android.provider.CalendarContract.Events.DTSTART, now)
-                                    put(android.provider.CalendarContract.Events.DTEND, now + 60 * 60_000)
-                                    put(android.provider.CalendarContract.Events.EVENT_TIMEZONE, java.util.TimeZone.getDefault().id)
-                                }
-                                if (cr.insert(android.provider.CalendarContract.Events.CONTENT_URI, values) != null) anyOk = true else blocked = true
-                            }
-                        } catch (e: Exception) { blocked = true }
-                    }
-                }
-                ActionType.MEMO_SAVE -> {
-                    try {
-                        val dir = context.getExternalFilesDir(android.os.Environment.DIRECTORY_DOCUMENTS) ?: context.filesDir
-                        val file = java.io.File(dir, "kikkake-memo.txt")
-                        val ts = java.text.SimpleDateFormat("yyyy/MM/dd HH:mm", Locale.JAPAN).format(java.util.Date())
-                        file.appendText("$ts ${item.param.ifBlank { macro.name }}\n")
-                        anyOk = true
-                    } catch (e: Exception) { blocked = true }
-                }
-                ActionType.CLIPBOARD_COPY -> {
-                    try {
-                        val cm = context.getSystemService(android.content.ClipboardManager::class.java)
-                        cm.setPrimaryClip(android.content.ClipData.newPlainText("kikkake", item.param))
-                        anyOk = true
-                    } catch (e: Exception) { blocked = true }
-                }
-                ActionType.LOCATION_NOTIFY -> {
-                    val ll = lastKnownLatLng(context)
-                    if (ll == null || !hasNotificationPermission(context)) { blocked = true } else {
-                        val place = try {
-                            @Suppress("DEPRECATION") val list = android.location.Geocoder(context, Locale.JAPAN).getFromLocation(ll.first, ll.second, 1)
-                            val a = list?.firstOrNull()
-                            if (a != null) listOfNotNull(a.locality, a.thoroughfare).joinToString(" ").ifBlank { null } else null
-                        } catch (e: Exception) { null }
-                        val text = place ?: "緯度 ${"%.5f".format(ll.first)}、経度 ${"%.5f".format(ll.second)}"
-                        if (postNotify(context, macro, "現在地：$text")) anyOk = true else blocked = true
-                    }
-                }
-                ActionType.WEATHER_NOTIFY -> {
-                    val ll = lastKnownLatLng(context)
-                    if (ll == null || !hasNotificationPermission(context)) { blocked = true } else {
-                        val w = fetchWeather(ll.first, ll.second)
-                        if (w != null && postNotify(context, macro, w)) anyOk = true else blocked = true
-                    }
-                }
-                ActionType.WAIT -> {
-                    try {
-                        val sec = when (item.param) { "10秒" -> 10L; "30秒" -> 30L; "1分" -> 60L; "5分" -> 300L; else -> 30L }
-                        Thread.sleep(sec * 1000); anyOk = true
-                    } catch (e: Exception) { }
-                }
-                ActionType.WEB_REQUEST -> {
-                    if (sendWebRequest(item.param)) anyOk = true else blocked = true
-                }
-                ActionType.AI_ASK -> {
-                    if (item.param.isBlank() || !hasNotificationPermission(context)) { blocked = true } else {
-                        val ans = askAi(context, item.param).answer
-                        if (ans != null) {
-                            varAi = ans
-                            StateStore(context).lastAiResponse = ans
-                            if (postNotify(context, macro, ans)) anyOk = true else blocked = true
-                        } else blocked = true
-                    }
-                }
-                ActionType.WIDGET_SET -> {
-                    StateStore(context).widgetText = item.param
-                    KikkakeWidgetProvider.updateAll(context)
-                    anyOk = true
-                }
-                ActionType.MUSIC_PLAY -> {
-                    try {
-                        val am = context.getSystemService(AudioManager::class.java)
-                        am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PLAY))
-                        am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PLAY))
-                        anyOk = true
-                    } catch (e: Exception) { }
-                }
-                ActionType.SCREEN_KEEP -> {
-                    if (!canWriteSettings(context)) { blocked = true } else {
-                        try {
-                            val cr = context.contentResolver
-                            val cur = Settings.System.getInt(cr, Settings.System.SCREEN_OFF_TIMEOUT)
-                            val st = StateStore(context)
-                            if (cur == Int.MAX_VALUE) {
-                                Settings.System.putInt(cr, Settings.System.SCREEN_OFF_TIMEOUT, if (st.screenTimeoutPrev > 0) st.screenTimeoutPrev else 120000)
-                            } else {
-                                if (cur > 0) st.screenTimeoutPrev = cur
-                                Settings.System.putInt(cr, Settings.System.SCREEN_OFF_TIMEOUT, Int.MAX_VALUE)
-                            }
-                            anyOk = true
-                        } catch (e: Exception) { blocked = true }
-                    }
-                }
-                ActionType.VIDEO_PLAY -> { if (openMediaUrl(context, item.param, video = true)) anyOk = true else blocked = true }
-                ActionType.PLAYLIST_PLAY -> { if (openMediaUrl(context, item.param, video = false)) anyOk = true else blocked = true }
-                ActionType.CAMERA_OPEN -> {
-                    try {
-                        context.startActivity(Intent(android.provider.MediaStore.ACTION_IMAGE_CAPTURE).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); anyOk = true
-                    } catch (e: Exception) { blocked = true }
-                }
-                ActionType.COMMAND_RUN -> {
-                    if (!hasNotificationPermission(context)) { blocked = true } else {
-                        val out = runShellCommand(item.param)
-                        if (out != null && postNotify(context, macro, out)) anyOk = true else blocked = true
-                    }
-                }
-                ActionType.JS_RUN -> {
-                    if (!hasNotificationPermission(context)) { blocked = true } else {
-                        if (postNotify(context, macro, runJavaScript(item.param))) anyOk = true else blocked = true
-                    }
-                }
-                ActionType.REPEAT -> { } // 展開済みなのでここには来ない
             }
+        } catch (_: TimeoutCancellationException) {
+            failures += "自動化が実行時間の上限に達しました"
         }
-        if (anyOk) {
+        if (done > 0 || waiting > 0) {
             val now = System.currentTimeMillis()
-            val store = MacroStore(context)
-            val list = store.load().map { if (it.id == macro.id) it.copy(lastRunAt = now) else it }
-            store.save(list)
-            recordRun(context, macro, true)
-            // 一部だけ許可不足で止まった場合は、部分成功として呼び出し側へ伝える（UX2-7）
-            return if (blocked) ExecResult.PARTIAL_OK else ExecResult.OK
+            store.update { macros -> macros.map { if (it.id == macro.id && (identity == null || it.executionIdentity() == identity)) {
+                it.copy(lastRunAt = maxOf(it.lastRunAt, now))
+            } else it } }
         }
-        recordRun(context, macro, false, if (blocked) "許可が足りない" else "動作できなかった")
-        return if (blocked) ExecResult.BLOCKED_BY_PERMISSION else ExecResult.NOTHING_RAN
+        val reason = failures.distinct().joinToString("／")
+        return when {
+            failures.isNotEmpty() && (done > 0 || waiting > 0) ->
+                recordRun(context, macro, "partial", (if (waiting > 0) "一部は通知から開けます。 " else "") + reason)
+            failures.isNotEmpty() -> recordRun(context, macro, "fail", reason)
+            waiting > 0 -> recordRun(context, macro, "ready", "通知をタップすると開きます")
+            done > 0 -> recordRun(context, macro, "ok", "実行しました ✓")
+            else -> recordRun(context, macro, "skip", "実行できる動作がありません")
+        }
+    }
+
+    private suspend fun runAction(
+        context: Context,
+        macro: Macro,
+        item: ActionItem,
+        manual: Boolean,
+        onAiAnswer: (String) -> Unit
+    ): StepResult = when (item.type) {
+        ActionType.NOTIFICATION -> postResult(postNotify(context, macro, item.param.ifBlank { "「${macro.name}」を実行しました" }))
+        ActionType.VOLUME_UP, ActionType.VOLUME_DOWN -> {
+            val audio = context.getSystemService(AudioManager::class.java)
+            val volume = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+            audio.setStreamVolume(AudioManager.STREAM_MUSIC, (volume * if (item.type == ActionType.VOLUME_UP) 0.7 else 0.2).toInt(), 0)
+            StepResult.Done
+        }
+        ActionType.BRIGHTNESS_UP, ActionType.BRIGHTNESS_DOWN -> writeSettings(context) {
+            Settings.System.putInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS_MODE, Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL) &&
+                Settings.System.putInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS, if (item.type == ActionType.BRIGHTNESS_UP) 140 else 30)
+        }
+        ActionType.ROTATE_OFF, ActionType.ROTATE_ON -> writeSettings(context) {
+            Settings.System.putInt(context.contentResolver, Settings.System.ACCELEROMETER_ROTATION, if (item.type == ActionType.ROTATE_ON) 1 else 0)
+        }
+        ActionType.SCREEN_KEEP -> writeSettings(context) {
+            val resolver = context.contentResolver
+            val current = Settings.System.getInt(resolver, Settings.System.SCREEN_OFF_TIMEOUT)
+            val state = StateStore(context)
+            val next = if (current == Int.MAX_VALUE) state.screenTimeoutPrev.takeIf { it > 0 } ?: 120_000 else Int.MAX_VALUE
+            if (current in 1 until Int.MAX_VALUE) state.screenTimeoutPrev = current
+            Settings.System.putInt(resolver, Settings.System.SCREEN_OFF_TIMEOUT, next)
+        }
+        ActionType.SILENT, ActionType.SILENT_OFF, ActionType.DND_ON, ActionType.DND_OFF -> {
+            if (!hasDndAccess(context)) {
+                StepResult.Failed("おやすみモードへのアクセスを許可してください")
+            } else {
+                if (item.type == ActionType.SILENT || item.type == ActionType.SILENT_OFF) {
+                    context.getSystemService(AudioManager::class.java).ringerMode =
+                        if (item.type == ActionType.SILENT) AudioManager.RINGER_MODE_SILENT else AudioManager.RINGER_MODE_NORMAL
+                } else {
+                    // Android 15 以降は、このアプリの自動ルールだけを変更する
+                    context.getSystemService(NotificationManager::class.java).setInterruptionFilter(
+                        if (item.type == ActionType.DND_ON) NotificationManager.INTERRUPTION_FILTER_NONE else NotificationManager.INTERRUPTION_FILTER_ALL
+                    )
+                }
+                StepResult.Done
+            }
+        }
+        ActionType.LAUNCH_APP -> {
+            val intent = context.packageManager.getLaunchIntentForPackage(item.param)
+            if (intent == null) StepResult.Failed("対象のアプリが見つかりません")
+            else openActivity(context, macro, item.type.label, intent, manual)
+        }
+        ActionType.WIFI_PANEL -> {
+            val action = if (Build.VERSION.SDK_INT >= 29) Settings.Panel.ACTION_INTERNET_CONNECTIVITY else Settings.ACTION_WIFI_SETTINGS
+            openActivity(context, macro, item.type.label, Intent(action), manual)
+        }
+        ActionType.BT_SETTINGS -> openActivity(context, macro, item.type.label, Intent(Settings.ACTION_BLUETOOTH_SETTINGS), manual)
+        ActionType.CAMERA_OPEN -> openActivity(context, macro, item.type.label, Intent(android.provider.MediaStore.ACTION_IMAGE_CAPTURE), manual)
+        ActionType.OPEN_URL, ActionType.VIDEO_PLAY, ActionType.PLAYLIST_PLAY -> {
+            val uri = webUri(item.param)
+            if (uri == null) StepResult.Failed("URLを設定してください")
+            else openActivity(context, macro, item.type.label, Intent(Intent.ACTION_VIEW, uri), manual)
+        }
+        ActionType.SHARE_TEXT -> {
+            val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, item.param.ifBlank { macro.name })
+            openActivity(context, macro, item.type.label, Intent.createChooser(send, null), manual)
+        }
+        ActionType.SMS_COMPOSE -> {
+            val intent = Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:")).putExtra("sms_body", item.param)
+            openActivity(context, macro, item.type.label, intent, manual)
+        }
+        ActionType.SPEAK -> if (speakAloud(context, item.param.ifBlank { "「${macro.name}」を実行しました" })) StepResult.Done
+            else StepResult.Failed("読み上げが完了しませんでした")
+        ActionType.RING -> {
+            val tone = RingtoneManager.getRingtone(context, RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION))
+            if (tone == null) StepResult.Failed("通知音が設定されていません")
+            else {
+                tone.play()
+                StepResult.Done
+            }
+        }
+        ActionType.MEDIA_PLAY_PAUSE, ActionType.MEDIA_NEXT, ActionType.MUSIC_PLAY -> {
+            val key = when (item.type) {
+                ActionType.MEDIA_NEXT -> KeyEvent.KEYCODE_MEDIA_NEXT
+                ActionType.MUSIC_PLAY -> KeyEvent.KEYCODE_MEDIA_PLAY
+                else -> KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
+            }
+            val audio = context.getSystemService(AudioManager::class.java)
+            audio.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, key))
+            audio.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, key))
+            StepResult.Done
+        }
+        ActionType.VIBRATE -> {
+            val vibrator = if (Build.VERSION.SDK_INT >= 31) context.getSystemService(VibratorManager::class.java).defaultVibrator
+                else @Suppress("DEPRECATION") context.getSystemService(Vibrator::class.java)
+            if (!vibrator.hasVibrator()) StepResult.Failed("端末にバイブレーションがありません")
+            else {
+                vibrator.vibrate(VibrationEffect.createWaveform(longArrayOf(0, 300, 120, 300), -1))
+                StepResult.Done
+            }
+        }
+        ActionType.FLASHLIGHT -> {
+            val camera = context.getSystemService(CameraManager::class.java)
+            val id = camera.cameraIdList.firstOrNull {
+                camera.getCameraCharacteristics(it).get(android.hardware.camera2.CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+            }
+            if (id == null) StepResult.Failed("端末にライトがありません")
+            else {
+                val state = StateStore(context)
+                val next = !currentTorchOn(camera, id, state.torchOn)
+                camera.setTorchMode(id, next)
+                state.torchOn = next
+                StepResult.Done
+            }
+        }
+        ActionType.WALLPAPER -> {
+            val colors = mapOf("黒" to 0xFF212121.toInt(), "白" to 0xFFFAFAFA.toInt(), "ピンク" to 0xFFF8BBD0.toInt(),
+                "水色" to 0xFFB3E5FC.toInt(), "紫" to 0xFFE1BEE7.toInt(), "オレンジ" to 0xFFFFE0B2.toInt())
+            val bitmap = android.graphics.Bitmap.createBitmap(1080, 2400, android.graphics.Bitmap.Config.ARGB_8888)
+            try {
+                bitmap.eraseColor(colors[item.param] ?: 0xFF212121.toInt())
+                val manager = android.app.WallpaperManager.getInstance(context)
+                manager.setBitmap(bitmap, null, true, android.app.WallpaperManager.FLAG_SYSTEM or android.app.WallpaperManager.FLAG_LOCK)
+                StepResult.Done
+            } finally {
+                bitmap.recycle()
+            }
+        }
+        ActionType.CALENDAR_ADD -> addCalendarEvent(context, item.param.ifBlank { macro.name })
+        ActionType.MEMO_SAVE -> {
+            val directory = context.getExternalFilesDir(android.os.Environment.DIRECTORY_DOCUMENTS) ?: context.filesDir
+            val time = java.text.SimpleDateFormat("yyyy/MM/dd HH:mm", Locale.JAPAN).format(java.util.Date())
+            synchronized(memoLock) {
+                java.io.File(directory, "kikkake-memo.txt").appendText("$time ${item.param.ifBlank { macro.name }}\n")
+            }
+            StepResult.Done
+        }
+        ActionType.CLIPBOARD_COPY -> {
+            val clipboard = context.getSystemService(android.content.ClipboardManager::class.java)
+            clipboard.setPrimaryClip(android.content.ClipData.newPlainText("kikkake", item.param))
+            StepResult.Done
+        }
+        ActionType.LOCATION_NOTIFY, ActionType.WEATHER_NOTIFY -> locationNotification(context, macro, item.type == ActionType.WEATHER_NOTIFY)
+        ActionType.WAIT -> {
+            val seconds = when (item.param) { "10秒" -> 10L; "1分" -> 60L; "5分" -> 300L; else -> 30L }
+            delay(seconds * 1_000)
+            StepResult.Done
+        }
+        ActionType.WEB_REQUEST -> {
+            if (webUri(item.param) == null) StepResult.Failed("送信先URLを設定してください")
+            else if (sendWebRequest(item.param)) StepResult.Done
+            else StepResult.Failed("送信先に接続できないか、応答がエラーでした")
+        }
+        ActionType.AI_ASK -> {
+            when {
+                !canShowRunNotifications(context) -> StepResult.Failed("結果を表示する通知を許可してください")
+                item.param.isBlank() -> StepResult.Failed("質問を設定してください")
+                else -> {
+                    val response = askAi(context, item.param)
+                    if (response.answer == null) StepResult.Failed(response.note ?: "AIの回答を取得できませんでした")
+                    else {
+                        onAiAnswer(response.answer)
+                        postResult(postNotify(context, macro, response.answer))
+                    }
+                }
+            }
+        }
+        ActionType.WIDGET_SET -> {
+            StateStore(context).widgetText = item.param
+            KikkakeWidgetProvider.updateAll(context)
+            StepResult.Done
+        }
+        ActionType.COMMAND_RUN, ActionType.JS_RUN -> {
+            if (!canShowRunNotifications(context)) StepResult.Failed("結果を表示する通知を許可してください")
+            else {
+                val output = if (item.type == ActionType.COMMAND_RUN) runShellCommand(item.param) else runJavaScript(item.param)
+                if (output == null) StepResult.Failed("処理がエラーまたは時間切れになりました")
+                else postResult(postNotify(context, macro, output))
+            }
+        }
+        ActionType.REPEAT -> StepResult.Failed("繰り返す動作がありません")
+    }
+
+    private val memoLock = Any()
+
+    private inline fun writeSettings(context: Context, write: () -> Boolean): StepResult = when {
+        !canWriteSettings(context) -> StepResult.Failed("システム設定の変更を許可してください")
+        write() -> StepResult.Done
+        else -> StepResult.Failed("端末が設定の変更を拒否しました")
+    }
+
+    private fun postResult(posted: Boolean): StepResult =
+        if (posted) StepResult.Done else StepResult.Failed("通知が無効か、表示できませんでした")
+
+    private fun webUri(input: String): Uri? {
+        val value = input.trim()
+        if (value.isBlank()) return null
+        val uri = Uri.parse(if ("://" in value) value else "https://$value")
+        return uri.takeIf { it.scheme in setOf("https", "http") && !it.host.isNullOrBlank() }
+    }
+
+    private suspend fun openActivity(context: Context, macro: Macro, label: String, intent: Intent, manual: Boolean): StepResult {
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (manual) {
+            val opened = withContext(Dispatchers.Main) {
+                if ((context as? LifecycleOwner)?.lifecycle?.currentState?.isAtLeast(Lifecycle.State.RESUMED) != true) return@withContext null
+                try {
+                    context.startActivity(intent)
+                    true
+                } catch (_: ActivityNotFoundException) {
+                    false
+                }
+            }
+            if (opened != null) return if (opened) StepResult.Done else StepResult.Failed("開けるアプリがありません")
+        }
+        val tap = PendingIntent.getActivity(context, notificationIds.incrementAndGet(), intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_ONE_SHOT)
+        return if (postNotify(context, macro, "$label：通知をタップして開く", tap)) StepResult.WaitingForTap
+        else StepResult.Failed("通知を許可すると、通知から開けます")
+    }
+
+    private fun addCalendarEvent(context: Context, title: String): StepResult {
+        if (!hasCalendarPermission(context)) return StepResult.Failed("カレンダーを許可してください")
+        val resolver = context.contentResolver
+        val id = resolver.query(
+            CalendarContract.Calendars.CONTENT_URI, arrayOf(CalendarContract.Calendars._ID),
+            "${CalendarContract.Calendars.VISIBLE} = 1 AND ${CalendarContract.Calendars.CALENDAR_ACCESS_LEVEL} >= ?",
+            arrayOf(CalendarContract.Calendars.CAL_ACCESS_CONTRIBUTOR.toString()),
+            "${CalendarContract.Calendars.IS_PRIMARY} DESC"
+        )?.use { if (it.moveToFirst()) it.getLong(0) else null }
+            ?: return StepResult.Failed("書き込めるカレンダーがありません")
+        val now = System.currentTimeMillis()
+        val values = android.content.ContentValues().apply {
+            put(CalendarContract.Events.CALENDAR_ID, id)
+            put(CalendarContract.Events.TITLE, title)
+            put(CalendarContract.Events.DTSTART, now)
+            put(CalendarContract.Events.DTEND, now + 60 * 60_000)
+            put(CalendarContract.Events.EVENT_TIMEZONE, java.util.TimeZone.getDefault().id)
+        }
+        return if (resolver.insert(CalendarContract.Events.CONTENT_URI, values) != null) StepResult.Done
+        else StepResult.Failed("予定を追加できませんでした")
+    }
+
+    private fun locationNotification(context: Context, macro: Macro, weather: Boolean): StepResult {
+        if (!canShowRunNotifications(context)) return StepResult.Failed("結果を表示する通知を許可してください")
+        if (!hasLocationPermission(context)) return StepResult.Failed("正確な位置情報を許可してください")
+        val point = lastKnownLatLng(context) ?: return StepResult.Failed("現在地を取得できませんでした")
+        val text = if (weather) {
+            fetchWeather(point.first, point.second) ?: return StepResult.Failed("天気情報を取得できませんでした")
+        } else {
+            // 逆ジオコーディングのために位置情報をサービスへ渡さない
+            "現在地：緯度 ${"%.5f".format(point.first)}、経度 ${"%.5f".format(point.second)}"
+        }
+        return postResult(postNotify(context, macro, text))
     }
 
     // ライトの実際の状態を読む（コールバック登録直後に現在の状態が通知される仕組みを使う）
@@ -735,8 +804,8 @@ object Engine {
                 initOk = status == TextToSpeech.SUCCESS
                 initLatch.countDown()
             }
-            if (!initLatch.await(3, TimeUnit.SECONDS) || !initOk) { tts?.shutdown(); return false }
-            val engine = tts ?: return false
+            if (!initLatch.await(3, TimeUnit.SECONDS) || !initOk) { tts.shutdown(); return false }
+            val engine = tts
             engine.language = Locale.JAPAN
             val doneLatch = CountDownLatch(1)
             var speakOk = false
@@ -757,81 +826,93 @@ object Engine {
         }
     }
 
-    fun scheduleTimeAlarm(context: Context, macro: Macro) {
-        if (macro.trigger != TriggerType.TIME || !macro.enabled) return
-        val timePart = macro.triggerParam.substringBefore("@")
-        val parts = timePart.split(":")
-        val h = parts.getOrNull(0)?.toIntOrNull() ?: return
-        val m = parts.getOrNull(1)?.toIntOrNull() ?: 0
-        val days = Logic.timeDaysOf(macro.triggerParam)
-        val cal = Calendar.getInstance().apply {
-            set(Calendar.HOUR_OF_DAY, h); set(Calendar.MINUTE, m); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
-            // 曜日指定がある場合は、条件に合う次の日まで進める（最大7日先）
-            var guard = 0
-            while ((timeInMillis <= System.currentTimeMillis() || (days != null && !days.contains(get(Calendar.DAY_OF_WEEK)))) && guard < 8) {
-                add(Calendar.DAY_OF_YEAR, 1); guard++
+    fun scheduleAlarm(context: Context, macro: Macro) {
+        if (!macro.enabled || !macro.trigger.isScheduled) return
+        val now = java.time.ZonedDateTime.now()
+        val time = when (macro.trigger) {
+            TriggerType.TIME -> {
+                val time = Logic.readTime(macro.triggerParam) ?: return
+                val days = Logic.timeDaysOf(macro.triggerParam)
+                (0L..7L).asSequence().map { now.toLocalDate().plusDays(it).atTime(time).atZone(now.zone) }
+                    .firstOrNull { it.isAfter(now) && (days == null || (it.dayOfWeek.value % 7 + 1) in days) }
             }
-        }
-        val am = context.getSystemService(AlarmManager::class.java)
-        val pi = alarmPendingIntent(context, macro.id)
+            TriggerType.SUN_EVENT -> nextSunEvent(now, macro.triggerParam)
+            else -> null
+        } ?: return
+        cancelLegacyAlarm(context, macro.id)
+        val alarmManager = context.getSystemService(AlarmManager::class.java)
+        val intent = alarmIntent(context, macro.id).putExtra(EXTRA_SCHEDULE, macro.scheduleIdentity())
+        val pending = PendingIntent.getBroadcast(context, 0, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        val triggerAt = time.toInstant().toEpochMilli()
         try {
-            if (canExactAlarm(context)) am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, cal.timeInMillis, pi)
-            else am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, cal.timeInMillis, pi)
-        } catch (e: SecurityException) {
-            am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, cal.timeInMillis, pi)
+            if (canExactAlarm(context)) alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pending)
+            else alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pending)
+        } catch (_: SecurityException) {
+            alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pending)
         }
     }
 
-    fun cancelTimeAlarm(context: Context, macro: Macro) {
-        val am = context.getSystemService(AlarmManager::class.java)
-        am.cancel(alarmPendingIntent(context, macro.id))
+    private fun nextSunEvent(now: java.time.ZonedDateTime, param: String): java.time.ZonedDateTime? {
+        val coordinates = param.substringAfter("@", "").split(",")
+        val lat = coordinates.getOrNull(0)?.toDoubleOrNull()?.takeIf { it in -90.0..90.0 } ?: return null
+        val lng = coordinates.getOrNull(1)?.toDoubleOrNull()?.takeIf { it in -180.0..180.0 } ?: return null
+        val sunrise = param.substringBefore("@") != "sunset"
+        for (advance in 0L..370L) {
+            val date = now.toLocalDate().plusDays(advance)
+            val zoneOffset = date.atTime(12, 0).atZone(now.zone).offset.totalSeconds / 60
+            val minutes = Logic.sunEventMinutes(lat, lng, date.dayOfYear, zoneOffset, sunrise)
+            if (minutes < 0) continue
+            val target = date.atTime(minutes / 60, minutes % 60).atZone(now.zone)
+            if (target.isAfter(now)) return target
+        }
+        return null
     }
 
-    private fun alarmPendingIntent(context: Context, macroId: Long): PendingIntent {
-        val intent = Intent(context, AlarmReceiver::class.java).apply { putExtra(EXTRA_MACRO_ID, macroId) }
-        return PendingIntent.getBroadcast(context, macroId.toInt(), intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-    }
+    private fun alarmIntent(context: Context, id: Long) = Intent(context, AlarmReceiver::class.java)
+        .setData(Uri.parse("kikkake://alarm/$id"))
+        .putExtra(EXTRA_MACRO_ID, id)
 
-    fun rescheduleAll(context: Context) {
-        MacroStore(context).load().filter { it.enabled }.forEach {
-            scheduleTimeAlarm(context, it)
-            scheduleSunAlarm(context, it)
+    private fun cancelLegacyAlarm(context: Context, id: Long) {
+        val alarm = PendingIntent.getBroadcast(context, id.toInt(), Intent(context, AlarmReceiver::class.java),
+            PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE)
+        if (alarm != null) {
+            context.getSystemService(AlarmManager::class.java).cancel(alarm)
+            alarm.cancel()
         }
     }
 
-    // 日の出・日の入りアラーム（パラメータ "sunrise@緯度,経度" / "sunset@緯度,経度"）
-    fun scheduleSunAlarm(context: Context, macro: Macro) {
-        if (macro.trigger != TriggerType.SUN_EVENT || !macro.enabled) return
-        val parts = macro.triggerParam.split("@")
-        val sunrise = parts.getOrNull(0) != "sunset"
-        val ll = parts.getOrNull(1)?.split(",")
-        val lat = ll?.getOrNull(0)?.toDoubleOrNull() ?: return
-        val lng = ll?.getOrNull(1)?.toDoubleOrNull() ?: return
-        val now = Calendar.getInstance()
-        val tzMin = (now.get(Calendar.ZONE_OFFSET) + now.get(Calendar.DST_OFFSET)) / 60_000
-        var target: Calendar? = null
-        for (add in 0..1) {
-            val day = (now.clone() as Calendar).apply { add(Calendar.DAY_OF_YEAR, add) }
-            val mins = Logic.sunEventMinutes(lat, lng, day.get(Calendar.DAY_OF_YEAR), tzMin, sunrise)
-            if (mins < 0) continue
-            val cand = (day.clone() as Calendar).apply {
-                set(Calendar.HOUR_OF_DAY, mins / 60); set(Calendar.MINUTE, mins % 60); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
+    fun syncAlarm(context: Context, id: Long) {
+        MacroStore(context).update { all ->
+            val current = all.find { it.id == id && it.enabled && it.trigger.isScheduled }
+            if (current != null) {
+                scheduleAlarm(context, current)
+            } else {
+                cancelLegacyAlarm(context, id)
+                val pending = PendingIntent.getBroadcast(context, 0, alarmIntent(context, id),
+                    PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE)
+                if (pending != null) {
+                    context.getSystemService(AlarmManager::class.java).cancel(pending)
+                    pending.cancel()
+                }
             }
-            if (cand.timeInMillis > System.currentTimeMillis()) { target = cand; break }
+            all
         }
-        val t = target ?: return
-        val am = context.getSystemService(AlarmManager::class.java)
-        val pi = alarmPendingIntent(context, macro.id)
-        try {
-            if (canExactAlarm(context)) am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, t.timeInMillis, pi)
-            else am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, t.timeInMillis, pi)
-        } catch (e: SecurityException) {
-            am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, t.timeInMillis, pi)
+    }
+
+    fun rescheduleAll(context: Context, force: Boolean = false) {
+        MacroStore(context).update { macros ->
+            val state = StateStore(context)
+            val mode = if (canExactAlarm(context)) 1 else 0
+            if (force || state.alarmMode != mode) {
+                macros.filter { it.enabled && it.trigger.isScheduled }.forEach { scheduleAlarm(context, it) }
+                state.alarmMode = mode
+            }
+            macros
         }
     }
 
     // 端末状態（集中モード／省電力／機内モード）のエッジ検出。レシーバーと定期チェックの両方から呼ばれる
-    fun checkStateEdges(context: Context) {
+    fun checkStateEdges(context: Context) = synchronized(stateEdgesLock) {
         val st = StateStore(context)
         try {
             val nm = context.getSystemService(NotificationManager::class.java)
@@ -848,19 +929,21 @@ object Engine {
         } catch (e: Exception) { }
     }
 
+    private val stateEdgesLock = Any()
+
     private fun fireStateTrigger(context: Context, type: TriggerType, prev: Int, nowOn: Boolean, save: (Int) -> Unit) {
         val now = if (nowOn) 1 else 0
         if (prev == now) return
         save(now)
         if (prev == -1) return // 初回観測は発火させず状態だけ覚える
         val want = if (nowOn) "on" else "off"
-        MacroStore(context).load().filter { it.enabled && it.trigger == type && (it.triggerParam == want || it.triggerParam.isBlank()) }.forEach { execute(context, it) }
+        MacroStore(context).load().filter { it.enabled && it.trigger == type && (it.triggerParam == want || it.triggerParam.isBlank()) }.forEach { MacroRunWorker.enqueue(context, it) }
     }
 
     fun onBluetoothConnected(context: Context, address: String?) {
         MacroStore(context).load().filter {
             it.enabled && it.trigger == TriggerType.BLUETOOTH && (it.triggerParam.isBlank() || it.triggerParam == address)
-        }.forEach { execute(context, it) }
+        }.forEach { MacroRunWorker.enqueue(context, it) }
     }
 
     // 通知が来たら：パラメータ "パッケージ名|キーワード"（キーワード空なら全部）
@@ -871,123 +954,109 @@ object Engine {
             val targetPkg = parts.getOrNull(0) ?: ""
             val keyword = parts.getOrNull(1) ?: ""
             if (targetPkg.isNotBlank() && targetPkg == pkg && (keyword.isBlank() || title.contains(keyword) || text.contains(keyword))) {
-                execute(context, m)
+                MacroRunWorker.enqueue(context, m)
             }
         }
     }
 
-    // 場所きっかけ：最後に分かっている位置と登録地点（半径200m）の内外エッジで発火
-    fun checkLocations(context: Context) {
+    fun enqueueTriggered(context: Context, trigger: TriggerType): Int {
+        val targets = MacroStore(context).load().filter { it.enabled && it.trigger == trigger }
+        targets.forEach { MacroRunWorker.enqueue(context, it) }
+        return targets.size
+    }
+
+    fun resetLocationObservation(context: Context) {
+        StateStore(context).placeState = ""
+    }
+
+    fun checkLocations(context: Context, location: android.location.Location) {
+        if (!location.hasAccuracy() || location.accuracy > 100f ||
+            android.os.SystemClock.elapsedRealtimeNanos() - location.elapsedRealtimeNanos > TimeUnit.MINUTES.toNanos(1)) return
         val targets = MacroStore(context).load().filter { it.enabled && it.trigger == TriggerType.LOCATION }
         if (targets.isEmpty()) return
-        val ll = lastKnownLatLng(context) ?: return
-        val st = StateStore(context)
-        val states = st.placeState.split(",").filter { it.isNotBlank() }.associate { it.substringBefore("=") to (it.substringAfter("=", "0") == "1") }.toMutableMap()
-        var changed = false
-        targets.forEach { m ->
-            val parts = m.triggerParam.split("@")
-            val tll = parts.getOrNull(1)?.split(",")
-            val tLat = tll?.getOrNull(0)?.toDoubleOrNull() ?: return@forEach
-            val tLng = tll?.getOrNull(1)?.toDoubleOrNull() ?: return@forEach
-            val res = FloatArray(1)
-            android.location.Location.distanceBetween(ll.first, ll.second, tLat, tLng, res)
-            val inside = res[0] <= 200f
-            val key = m.id.toString()
-            val prev = states[key]
-            if (prev == null) { states[key] = inside; changed = true }
-            else if (prev != inside) {
-                states[key] = inside; changed = true
-                val mode = parts.getOrNull(0) ?: "arrive"
-                if ((mode == "arrive" && inside) || (mode == "leave" && !inside)) execute(context, m)
+        val state = StateStore(context)
+        val previous = state.placeState.split(",")
+            .associate { it.substringBefore("=") to (it.substringAfter("=") == "1") }
+        val updated = mutableMapOf<String, Boolean>()
+        for (macro in targets) {
+            val coordinates = macro.triggerParam.substringAfter("@", "").substringBefore("@").split(",")
+            val lat = coordinates.getOrNull(0)?.toDoubleOrNull()?.takeIf { it in -90.0..90.0 } ?: continue
+            val lng = coordinates.getOrNull(1)?.toDoubleOrNull()?.takeIf { it in -180.0..180.0 } ?: continue
+            val distance = FloatArray(1)
+            android.location.Location.distanceBetween(location.latitude, location.longitude, lat, lng, distance)
+            val key = "${macro.id}:${macro.triggerParam.hashCode()}"
+            val before = previous[key]
+            val inside = when {
+                distance[0] + location.accuracy <= 200f -> true
+                distance[0] - location.accuracy > 200f -> false
+                else -> before ?: continue
+            }
+            updated[key] = inside
+            if (before != null && before != inside && (macro.triggerParam.startsWith("leave@") != inside)) {
+                MacroRunWorker.enqueue(context, macro)
             }
         }
-        if (changed) st.placeState = states.entries.joinToString(",") { "${it.key}=${if (it.value) 1 else 0}" }
+        state.placeState = updated.entries.joinToString(",") { "${it.key}=${if (it.value) 1 else 0}" }
     }
 
-    // アプリを閉じたら：前面アプリの移り変わりで判定（定期チェック内）
-    fun checkAppClosed(context: Context) {
-        val targets = MacroStore(context).load().filter { it.enabled && it.trigger == TriggerType.APP_CLOSED && it.triggerParam.isNotBlank() }
-        if (targets.isEmpty()) return
-        if (!hasUsageAccess(context)) return
+    fun checkBattery(context: Context, previous: Int, level: Int) {
+        MacroStore(context).load().filter { it.enabled }.forEach { macro ->
+            val threshold = macro.triggerParam.removeSuffix("%").trim().toIntOrNull()
+            val crossed = when (macro.trigger) {
+                TriggerType.BATTERY_LOW -> Logic.batteryCrossed(previous, level, threshold ?: 20)
+                TriggerType.BATTERY_RISES -> Logic.batteryRisen(previous, level, threshold ?: 80)
+                else -> false
+            }
+            if (crossed) MacroRunWorker.enqueue(context, macro)
+        }
+    }
+
+    fun resetUsageObservation(context: Context) {
+        val state = StateStore(context)
+        state.lastUsageCheck = System.currentTimeMillis()
+        state.lastFgPkg = ""
+    }
+
+    fun checkAppEvents(context: Context) {
+        val state = StateStore(context)
+        val targets = MacroStore(context).load().filter {
+            it.enabled && it.triggerParam.isNotBlank() && (it.trigger == TriggerType.APP_LAUNCH || it.trigger == TriggerType.APP_CLOSED)
+        }
+        if (targets.isEmpty() || !hasUsageAccess(context)) {
+            resetUsageObservation(context)
+            return
+        }
+        val end = System.currentTimeMillis() - 1_000L
+        val from = state.lastUsageCheck
+        if (from <= 0 || from > end + 5_000L) {
+            resetUsageObservation(context)
+            return
+        }
+        if (from >= end) return
         try {
-            val st = StateStore(context)
-            val now = System.currentTimeMillis()
-            val usm = context.getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager
-            val events = usm.queryEvents(now - 15 * 60_000, now)
-            val ev = android.app.usage.UsageEvents.Event()
-            var fg: String? = null
+            val usage = context.getSystemService(UsageStatsManager::class.java)
+            val events = usage.queryEvents(from, end) ?: return
+            val event = android.app.usage.UsageEvents.Event()
+            var foreground = state.lastFgPkg
             while (events.hasNextEvent()) {
-                events.getNextEvent(ev)
-                if (ev.eventType == android.app.usage.UsageEvents.Event.ACTIVITY_RESUMED || ev.eventType == android.app.usage.UsageEvents.Event.MOVE_TO_FOREGROUND) fg = ev.packageName
-            }
-            val current = fg ?: return
-            val prev = st.lastFgPkg
-            if (prev.isNotBlank() && prev != current && current != context.packageName) {
-                targets.filter { it.triggerParam == prev }.forEach { execute(context, it) }
-            }
-            if (current != context.packageName) st.lastFgPkg = current
-        } catch (e: Exception) { }
-    }
-
-    fun checkBattery(context: Context, level: Int) {
-        val st = StateStore(context)
-        val prev = st.lastBattery
-        val store = MacroStore(context)
-        store.load().filter { it.enabled && it.trigger == TriggerType.BATTERY_LOW }.forEach { m ->
-            val th = m.triggerParam.replace("%", "").trim().toIntOrNull() ?: 20
-            if (Logic.batteryCrossed(prev, level, th)) execute(context, m)
-        }
-        store.load().filter { it.enabled && it.trigger == TriggerType.BATTERY_RISES }.forEach { m ->
-            val th = m.triggerParam.replace("%", "").trim().toIntOrNull() ?: 80
-            if (Logic.batteryRisen(prev, level, th)) execute(context, m)
-        }
-        st.lastBattery = level
-    }
-
-    fun checkWifi(context: Context, connected: Boolean) {
-        val st = StateStore(context)
-        val prev = st.lastWifi
-        if (Logic.wifiConnectedEdge(prev, connected)) {
-            MacroStore(context).load().filter { it.enabled && it.trigger == TriggerType.WIFI_CONNECTED }.forEach { execute(context, it) }
-        }
-        st.lastWifi = connected
-    }
-
-    fun onChargingStarted(context: Context) {
-        MacroStore(context).load().filter { it.enabled && it.trigger == TriggerType.CHARGING_START }.forEach { execute(context, it) }
-    }
-
-    fun onChargingDone(context: Context) {
-        MacroStore(context).load().filter { it.enabled && it.trigger == TriggerType.CHARGING_DONE }.forEach { execute(context, it) }
-    }
-
-    fun onHeadsetPlugged(context: Context) {
-        MacroStore(context).load().filter { it.enabled && it.trigger == TriggerType.HEADSET }.forEach { execute(context, it) }
-    }
-
-    fun checkAppLaunches(context: Context) {
-        val st = StateStore(context)
-        val now = System.currentTimeMillis()
-        val from = if (st.lastUsageCheck == 0L) now - 15 * 60_000 else st.lastUsageCheck
-        val targets = MacroStore(context).load().filter { it.enabled && it.trigger == TriggerType.APP_LAUNCH && it.triggerParam.isNotBlank() }
-        if (targets.isEmpty()) { st.lastUsageCheck = now; return }
-        if (!hasUsageAccess(context)) { st.lastUsageCheck = now; return }
-        try {
-            val usm = context.getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager
-            val events = usm.queryEvents(from, now)
-            val ev = android.app.usage.UsageEvents.Event()
-            val launchedAt = mutableMapOf<String, Long>()
-            while (events.hasNextEvent()) {
-                events.getNextEvent(ev)
-                if (ev.eventType == android.app.usage.UsageEvents.Event.ACTIVITY_RESUMED || ev.eventType == android.app.usage.UsageEvents.Event.MOVE_TO_FOREGROUND) {
-                    launchedAt[ev.packageName] = ev.timeStamp
+                events.getNextEvent(event)
+                val next = when (event.eventType) {
+                    android.app.usage.UsageEvents.Event.ACTIVITY_RESUMED -> event.packageName.orEmpty()
+                    android.app.usage.UsageEvents.Event.SCREEN_NON_INTERACTIVE -> ""
+                    else -> continue
                 }
+                if (next == foreground) continue
+                val closed = foreground
+                foreground = next
+                if (closed.isNotBlank()) targets.filter { it.trigger == TriggerType.APP_CLOSED && it.triggerParam == closed }
+                    .forEach { MacroRunWorker.enqueue(context, it) }
+                if (next.isNotBlank()) targets.filter { it.trigger == TriggerType.APP_LAUNCH && it.triggerParam == next }
+                    .forEach { MacroRunWorker.enqueue(context, it) }
             }
-            targets.forEach { m ->
-                val t = launchedAt[m.triggerParam]
-                if (t != null && t > m.lastRunAt) execute(context, m)
-            }
-        } catch (e: Exception) { }
-        st.lastUsageCheck = now
+            state.lastFgPkg = foreground
+            state.lastUsageCheck = end
+        } catch (_: RuntimeException) {
+            // 権限取り消し時は次の監視で再評価する
+        }
     }
 }

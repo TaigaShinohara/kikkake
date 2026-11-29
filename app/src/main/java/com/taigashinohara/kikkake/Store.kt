@@ -4,6 +4,25 @@ import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
 
+data class RunEntry(val name: String, val time: Long, val status: String, val detail: String)
+
+private fun decodeRunLog(raw: String): List<RunEntry> = if (raw.startsWith("[")) {
+    runCatching {
+        val rows = JSONArray(raw)
+        List(rows.length()) { index ->
+            val row = rows.getJSONObject(index)
+            RunEntry(row.getString("name"), row.getLong("time"), row.getString("status"), row.getString("detail"))
+        }
+    }.getOrDefault(emptyList())
+} else {
+    raw.lineSequence().mapNotNull { line ->
+        val parts = line.split("|", limit = 3)
+        val time = parts.getOrNull(1)?.toLongOrNull() ?: return@mapNotNull null
+        val reason = parts.getOrNull(2)?.takeIf { it.startsWith("F:") }?.removePrefix("F:")
+        RunEntry(parts.first(), time, if (reason == null) "ok" else "fail", reason.orEmpty())
+    }.toList()
+}
+
 class MacroStore(context: Context) {
     private val prefs = context.getSharedPreferences("macros", Context.MODE_PRIVATE)
 
@@ -15,9 +34,9 @@ class MacroStore(context: Context) {
         private var cachedList: List<Macro> = emptyList()
     }
 
-    fun load(): List<Macro> {
+    fun load(): List<Macro> = synchronized(cacheLock) {
         val raw = prefs.getString("list", "[]") ?: "[]"
-        synchronized(cacheLock) { if (raw == cachedRaw) return ArrayList(cachedList) }
+        if (raw == cachedRaw) return@synchronized cachedList.toList()
         val arr = JSONArray(raw)
         val out = mutableListOf<Macro>()
         for (i in 0 until arr.length()) {
@@ -40,7 +59,7 @@ class MacroStore(context: Context) {
                     name = o.getString("name"),
                     trigger = TriggerType.valueOf(o.getString("trigger")),
                     triggerParam = o.optString("param", ""),
-                    actions = actions,
+                    actions = actions.toList(),
                     constraintType = ConstraintType.valueOf(o.optString("constraint", "NONE")),
                     constraintParam = o.optString("constraintParam", ""),
                     enabled = o.optBoolean("enabled", true),
@@ -48,11 +67,41 @@ class MacroStore(context: Context) {
                 )
             )
         }
-        synchronized(cacheLock) { cachedRaw = raw; cachedList = out }
-        return out
+        cachedRaw = raw
+        cachedList = out.toList()
+        cachedList.toList()
     }
 
-    fun save(list: List<Macro>) {
+    fun update(transform: (List<Macro>) -> List<Macro>): List<Macro> = synchronized(cacheLock) {
+        val current = load()
+        val updated = transform(current)
+        if (updated != current) save(updated)
+        updated
+    }
+
+    fun observe(onChange: () -> Unit): () -> Unit {
+        val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == "list") onChange()
+        }
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+        return { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
+
+    fun add(items: List<Macro>): Pair<List<Macro>, List<Macro>> {
+        var created = emptyList<Macro>()
+        val all = update { existing ->
+            val used = existing.mapTo(mutableSetOf()) { it.id }
+            var id = System.currentTimeMillis()
+            created = items.map { macro ->
+                while (!used.add(id)) id++
+                macro.copy(id = id++)
+            }
+            existing + created
+        }
+        return all to created
+    }
+
+    fun save(list: List<Macro>) = synchronized(cacheLock) {
         val arr = JSONArray()
         list.forEach { m ->
             val aArr = JSONArray()
@@ -65,7 +114,8 @@ class MacroStore(context: Context) {
         }
         val raw = arr.toString()
         prefs.edit().putString("list", raw).apply()
-        synchronized(cacheLock) { cachedRaw = raw; cachedList = list }
+        cachedRaw = raw
+        cachedList = list.map { it.copy(actions = it.actions.toList()) }
     }
 }
 
@@ -86,16 +136,23 @@ fun exportJson(list: List<Macro>): String {
 
 fun importJson(raw: String): List<Macro>? {
     return try {
+        require(raw.length <= 256_000)
         val arr = JSONArray(raw)
+        require(arr.length() <= 200)
         val out = mutableListOf<Macro>()
         val base = System.currentTimeMillis()
         for (i in 0 until arr.length()) {
             val o = arr.getJSONObject(i)
             val actions = mutableListOf<ActionItem>()
             val aArr = o.optJSONArray("actions")
-            if (aArr != null) for (j in 0 until aArr.length()) {
-                val ao = aArr.getJSONObject(j)
-                actions.add(ActionItem(ActionType.valueOf(ao.getString("type")), ao.optString("param", "")))
+            if (aArr != null) {
+                require(aArr.length() <= 100)
+                for (j in 0 until aArr.length()) {
+                    val ao = aArr.getJSONObject(j)
+                    actions.add(ActionItem(ActionType.valueOf(ao.getString("type")), ao.optString("param", "")))
+                }
+            } else if (o.has("action")) {
+                actions.add(ActionItem(ActionType.valueOf(o.getString("action")), o.optString("actionParam", "")))
             }
             if (actions.isEmpty()) actions.add(ActionItem(ActionType.NOTIFICATION))
             out.add(Macro(
@@ -106,7 +163,7 @@ fun importJson(raw: String): List<Macro>? {
                 actions = actions,
                 constraintType = ConstraintType.valueOf(o.optString("constraint", "NONE")),
                 constraintParam = o.optString("constraintParam", ""),
-                enabled = true, lastRunAt = 0L
+                enabled = false, lastRunAt = 0L
             ))
         }
         out
@@ -114,37 +171,77 @@ fun importJson(raw: String): List<Macro>? {
 }
 
 class StateStore(context: Context) {
+    private companion object {
+        val runLogLock = Any()
+    }
+
     private val prefs = context.getSharedPreferences("state", Context.MODE_PRIVATE)
-    var lastBattery: Int
-        get() = prefs.getInt("lastBattery", 100)
-        set(v) = prefs.edit().putInt("lastBattery", v).apply()
-    var lastWifi: Boolean
-        get() = prefs.getBoolean("lastWifi", false)
-        set(v) = prefs.edit().putBoolean("lastWifi", v).apply()
+    private val apiKey = ApiKeyStore(context.applicationContext, prefs)
+    private val settings = context.getSharedPreferences("preferences", Context.MODE_PRIVATE)
+
+    init {
+        if (!settings.getBoolean("settingsMigrated", false)) {
+            settings.edit()
+                .putBoolean("trialDone", prefs.getBoolean("trialDone", prefs.getBoolean("onboardingDone", false)))
+                .putBoolean("dayFeedEnabled", prefs.getBoolean("dayFeedEnabled", false))
+                .putStringSet("bookmarks", prefs.getStringSet("bookmarks", emptySet()) ?: emptySet())
+                .putBoolean("settingsMigrated", true)
+                .apply()
+        }
+    }
+    var deviceMonitoringEnabled: Boolean
+        get() = prefs.getBoolean("deviceMonitoringEnabled", false)
+        set(value) = prefs.edit().putBoolean("deviceMonitoringEnabled", value).apply()
+    var alarmMode: Int
+        get() = prefs.getInt("alarmMode", -1)
+        set(value) = prefs.edit().putInt("alarmMode", value).apply()
+
     var torchOn: Boolean
         get() = prefs.getBoolean("torchOn", false)
         set(v) = prefs.edit().putBoolean("torchOn", v).apply()
     var lastUsageCheck: Long
         get() = prefs.getLong("lastUsageCheck", 0L)
         set(v) = prefs.edit().putLong("lastUsageCheck", v).apply()
-    var runLog: String
-        get() = prefs.getString("runLog", "") ?: ""
-        set(v) = prefs.edit().putString("runLog", v).apply()
+    private val runHistory: List<RunEntry>
+        get() = decodeRunLog(prefs.getString("runLog", "").orEmpty())
+
+    fun recentRuns(): List<RunEntry> = runHistory.take(5)
+
+    fun observe(onChange: (String?) -> Unit): () -> Unit {
+        val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key -> onChange(key) }
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+        return { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
+
+    fun recordRun(name: String, status: String, detail: String) = synchronized(runLogLock) {
+        val rows = JSONArray()
+        val entries = (listOf(RunEntry(name, System.currentTimeMillis(), status, detail)) + runHistory).take(20)
+        for (entry in entries) {
+            rows.put(JSONObject().apply {
+                put("name", entry.name)
+                put("time", entry.time)
+                put("status", entry.status)
+                put("detail", entry.detail.take(1_000))
+            })
+        }
+        prefs.edit().putString("runLog", rows.toString()).apply()
+    }
+
     var onboardingDone: Boolean
-        get() = prefs.getBoolean("onboardingDone", false)
-        set(v) = prefs.edit().putBoolean("onboardingDone", v).apply()
+        get() = settings.getBoolean("trialDone", false)
+        set(v) = settings.edit().putBoolean("trialDone", v).apply()
     // フィード先頭の試し置きカードを出し終えたか（v2.7.0〜）。旧オンボーディング完了者は出し終えたものとして扱う
     var trialDone: Boolean
-        get() = prefs.getBoolean("trialDone", prefs.getBoolean("onboardingDone", false))
-        set(v) = prefs.edit().putBoolean("trialDone", v).apply()
+        get() = settings.getBoolean("trialDone", false)
+        set(v) = settings.edit().putBoolean("trialDone", v).apply()
     // 「今日のおすすめ」（カレンダー連動の出し分け）が有効か（v2.14.0〜、既定はOFF＝オプトイン）
     var dayFeedEnabled: Boolean
-        get() = prefs.getBoolean("dayFeedEnabled", false)
-        set(v) = prefs.edit().putBoolean("dayFeedEnabled", v).apply()
+        get() = settings.getBoolean("dayFeedEnabled", false)
+        set(v) = settings.edit().putBoolean("dayFeedEnabled", v).apply()
     // フィードでブックマークしたテンプレの macroName 集合（v2.8.0〜）
     var bookmarks: Set<String>
-        get() = prefs.getStringSet("bookmarks", emptySet()) ?: emptySet()
-        set(v) = prefs.edit().putStringSet("bookmarks", v).apply()
+        get() = settings.getStringSet("bookmarks", emptySet()) ?: emptySet()
+        set(v) = settings.edit().putStringSet("bookmarks", v).apply()
     // 端末状態のエッジ検出用（-1=未観測, 0=OFF, 1=ON）
     var stateDnd: Int
         get() = prefs.getInt("stateDnd", -1)
@@ -163,12 +260,11 @@ class StateStore(context: Context) {
         get() = prefs.getString("lastFgPkg", "") ?: ""
         set(v) = prefs.edit().putString("lastFgPkg", v).apply()
     // AIに聞く：APIキー（端末内AIが使えない時の予備）と直近の答え（{ai} 変数用）
+    fun migrateAiKey() { apiKey.read() }
+
     var aiApiKey: String
-        get() = prefs.getString("aiApiKey", "") ?: ""
-        set(v) = prefs.edit().putString("aiApiKey", v).apply()
-    var lastAiResponse: String
-        get() = prefs.getString("lastAiResponse", "") ?: ""
-        set(v) = prefs.edit().putString("lastAiResponse", v).apply()
+        get() = apiKey.read()
+        set(v) = apiKey.write(v)
     // ホーム画面ウィジェットに表示する文字
     var widgetText: String
         get() = prefs.getString("widgetText", "") ?: ""

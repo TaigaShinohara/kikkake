@@ -3,12 +3,9 @@ package com.taigashinohara.kikkake
 import android.content.Context
 import android.content.Intent
 import android.nfc.NfcAdapter
-import android.os.Handler
-import android.os.Looper
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.util.LruCache
-import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -42,6 +39,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -58,16 +56,18 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -99,6 +99,7 @@ object Palette {
     var BlobC = Color(0xFFF5A8C0)
 
     fun applyDark(dark: Boolean) {
+        this.dark = dark
         if (dark) {
             Paper = Color(0xFF1B1713); Ink = Color(0xFFF3EDE6); InkSoft = Color(0xFFD8CFC2)
             Pink = Color(0xFFF78FB8); PinkBg = Color(0xFF3D2230)
@@ -112,8 +113,25 @@ object Palette {
             GlassCardBottom = Color.White.copy(alpha = 0.13f)
             InputFace = Color.White.copy(alpha = 0.20f)
             BlobA = Color(0xFF4E2438); BlobB = Color(0xFF3D2230); BlobC = Color(0xFF5A2A40)
+        } else {
+            Paper = Color(0xFFFFFBF7); Ink = Color(0xFF26221F); InkSoft = Color(0xFF554D44)
+            Pink = Color(0xFFC2185B); PinkBg = Color(0xFFFCE7F1)
+            Orange = Color(0xFFE65100); OrangeBg = Color(0xFFFFEDD9)
+            Purple = Color(0xFF6A1B9A); PurpleBg = Color(0xFFF1E6F7)
+            Sky = Color(0xFF0277BD); SkyBg = Color(0xFFE0F2FB)
+            CardWhite = Color.White; Line = Color(0xFFEDE6DA)
+            GlassHi = Color.White.copy(alpha = 0.75f); GlassLo = Color.White.copy(alpha = 0.15f)
+            GlassCard = Color.White.copy(alpha = 0.58f)
+            GlassCardTop = Color.White.copy(alpha = 0.62f); GlassCardBottom = Color.White.copy(alpha = 0.54f)
+            InputFace = Color.White.copy(alpha = 0.84f)
+            BlobA = Color(0xFFF8BBD0); BlobB = Color(0xFFFCE7F1); BlobC = Color(0xFFF5A8C0)
         }
     }
+    val OnSolid: Color
+        get() = if (dark) Color(0xFF1B1713) else Color.White
+
+    private var dark = false
+
 }
 
 // Liquid Glass風：半透明の面＋上辺のハイライトふち＋ぼかした色の光
@@ -155,7 +173,7 @@ fun PrimaryButton(text: String, modifier: Modifier = Modifier, enabled: Boolean 
             .pressable(enabled = enabled) { onClick() }
             .padding(horizontal = 20.dp, vertical = 12.dp),
         contentAlignment = Alignment.Center
-    ) { Text(text, color = if (enabled) Color.White else Palette.InkSoft, fontWeight = FontWeight.Bold, fontSize = 15.sp) }
+    ) { Text(text, color = if (enabled) Palette.OnSolid else Palette.InkSoft, fontWeight = FontWeight.Bold, fontSize = 15.sp) }
 }
 
 @Composable
@@ -175,8 +193,8 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         Engine.ensureChannel(this)
+        lifecycleScope.launch(Dispatchers.IO) { StateStore(this@MainActivity).migrateAiKey() }
         MonitorWorker.enqueue(this)
-        handleNfc(intent)
         setContent {
             val dark = isSystemInDarkTheme()
             Palette.applyDark(dark)
@@ -186,24 +204,33 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    override fun onNewIntent(intent: Intent) {
-        super.onNewIntent(intent)
-        setIntent(intent)
-        handleNfc(intent)
+    override fun onPostResume() {
+        super.onPostResume()
+        Engine.rescheduleAll(this)
+        DeviceMonitorService.refresh(this)
+        refreshNfcReader(fromPostResume = true)
     }
 
-    // NFCタグをかざしたら、NFCきっかけの自動化を実行する（アプリを開いている時だけ拾える）
-    private fun handleNfc(intent: Intent?) {
-        val action = intent?.action ?: return
-        if (action != NfcAdapter.ACTION_TAG_DISCOVERED && action != NfcAdapter.ACTION_TECH_DISCOVERED && action != NfcAdapter.ACTION_NDEF_DISCOVERED) return
-        Thread {
-            val targets = MacroStore(this).load().filter { it.enabled && it.trigger == TriggerType.NFC }
-            var ran = 0
-            targets.forEach { if (Engine.execute(this, it)) ran++ }
-            val msg = if (targets.isEmpty()) "NFCタグ用の自動化はまだないよ" else if (ran > 0) "NFCタグで ${ran}件 実行したよ" else "条件に合わなくて実行しなかった"
-            Handler(Looper.getMainLooper()).post { android.widget.Toast.makeText(this, msg, android.widget.Toast.LENGTH_LONG).show() }
-        }.start()
+    override fun onPause() {
+        runCatching { nfcAdapter()?.disableReaderMode(this) }
+        super.onPause()
     }
+
+    fun refreshNfcReader(fromPostResume: Boolean = false) {
+        if (!fromPostResume && !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
+        val nfc = nfcAdapter() ?: return
+        if (MacroStore(this).load().any { it.enabled && it.trigger == TriggerType.NFC }) {
+            val technologies = NfcAdapter.FLAG_READER_NFC_A or NfcAdapter.FLAG_READER_NFC_B or
+                NfcAdapter.FLAG_READER_NFC_F or NfcAdapter.FLAG_READER_NFC_V or NfcAdapter.FLAG_READER_NFC_BARCODE
+            runCatching { nfc.enableReaderMode(this, { Engine.enqueueTriggered(applicationContext, TriggerType.NFC) }, technologies, null) }
+        } else {
+            runCatching { nfc.disableReaderMode(this) }
+        }
+    }
+
+    private fun nfcAdapter(): NfcAdapter? =
+        getSystemService(android.nfc.NfcManager::class.java)?.defaultAdapter
+
 }
 
 data class AppEntry(val label: String, val pkg: String)
@@ -214,9 +241,11 @@ val AppIconCache = LruCache<String, androidx.compose.ui.graphics.ImageBitmap>(30
 fun loadInstalledApps(context: Context): List<AppEntry> {
     return try {
         val pm = context.packageManager
-        pm.getInstalledApplications(PackageManager.GET_META_DATA)
-            .filter { pm.getLaunchIntentForPackage(it.packageName) != null && it.packageName != context.packageName }
-            .map { AppEntry(pm.getApplicationLabel(it).toString(), it.packageName) }
+        pm.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0)
+            .map { it.activityInfo.packageName }
+            .filter { it != context.packageName }
+            .distinct()
+            .map { pkg -> AppEntry(pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString(), pkg) }
             .sortedBy { it.label }
             .take(200)
     } catch (e: Exception) { emptyList() }
@@ -227,11 +256,19 @@ fun loadInstalledApps(context: Context): List<AppEntry> {
 @Composable
 fun rememberApps(): List<AppEntry>? {
     val context = LocalContext.current
-    val apps by produceState<List<AppEntry>?>(null, context) {
-        value = withContext(Dispatchers.IO) { loadInstalledApps(context) }
+    var apps by remember(context) { mutableStateOf<List<AppEntry>?>(null) }
+    LaunchedEffect(context) {
+        apps = withContext(Dispatchers.IO) { loadInstalledApps(context) }
     }
     return apps
 }
+
+private data class ActionConfirmation(val macro: Macro?, val title: String, val button: String, val onConfirm: (Macro) -> Unit)
+
+private val actionListSaver = listSaver<List<ActionItem>, String>(
+    save = { list -> list.flatMap { listOf(it.type.name, it.param) } },
+    restore = { list -> list.chunked(2).map { ActionItem(ActionType.valueOf(it[0]), it[1]) } }
+)
 
 @Composable
 fun KikkakeApp() {
@@ -239,9 +276,26 @@ fun KikkakeApp() {
     val store = remember { MacroStore(context) }
     val stateStore = remember { StateStore(context) }
     var macros by remember { mutableStateOf(store.load()) }
+    var runLog by remember { mutableStateOf(stateStore.recentRuns()) }
+    var monitoringEnabled by remember { mutableStateOf(stateStore.deviceMonitoringEnabled) }
+    val monitoringRunning by DeviceMonitorService.running.collectAsState()
+    fun setMonitoring(enabled: Boolean) {
+        monitoringEnabled = enabled
+        stateStore.deviceMonitoringEnabled = enabled
+        DeviceMonitorService.refresh(context)
+    }
+
+    DisposableEffect(store, stateStore) {
+        val stopMacros = store.observe { macros = store.load() }
+        val stopState = stateStore.observe { key ->
+            if (key == "runLog") runLog = stateStore.recentRuns()
+            if (key == "deviceMonitoringEnabled") monitoringEnabled = stateStore.deviceMonitoringEnabled
+        }
+        onDispose { stopMacros(); stopState() }
+    }
     // v2.7.0：初回でも講義を挟まずフィード直行（C-2）。試し置きはフィード先頭のカードで受ける
     var screen by rememberSaveable { mutableStateOf("feed") }
-    var bookmarksReturn by remember { mutableStateOf("feed") }
+    var bookmarksReturn by rememberSaveable { mutableStateOf("feed") }
     var trialDone by remember { mutableStateOf(stateStore.trialDone) }
     var tryNowId by remember { mutableStateOf(-1L) }
     // フィードのブックマーク（テンプレの macroName の集合、v2.8.0）
@@ -269,8 +323,12 @@ fun KikkakeApp() {
 
     // 通知許可は、最初の自動化ができてから頼む（UX-15）
     val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { resumeTick++ }
-    LaunchedEffect(screen, macros.size) {
-        if (screen == "home" && macros.isNotEmpty() && Build.VERSION.SDK_INT >= 33 && !Engine.hasNotificationPermission(context)) {
+    var askedForNotifications by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(screen, macros, monitoringEnabled) {
+        val needsNotifications = monitoringEnabled || macros.any { m -> m.enabled && m.actions.any { it.type.needsRunNotification } }
+        if ((screen == "home" || screen == "customize") && needsNotifications && !askedForNotifications &&
+            Build.VERSION.SDK_INT >= 33 && !Engine.hasNotificationPermission(context)) {
+            askedForNotifications = true
             permLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
         }
     }
@@ -278,36 +336,44 @@ fun KikkakeApp() {
     var editingId by rememberSaveable { mutableStateOf(-1L) }
     var wTrigger by rememberSaveable { mutableStateOf(TriggerType.TIME.name) }
     var wParam by rememberSaveable { mutableStateOf("22:00") }
-    var wActions by remember { mutableStateOf(setOf(ActionType.NOTIFICATION.name)) }
-    var wLaunchParam by rememberSaveable { mutableStateOf("") }
-    var wNotifParam by rememberSaveable { mutableStateOf("") }
-    var wSpeakParam by rememberSaveable { mutableStateOf("") }
-    var wActionTexts by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var wActions by rememberSaveable(stateSaver = actionListSaver) { mutableStateOf(listOf(ActionItem(ActionType.NOTIFICATION))) }
     var wConstraintParam by rememberSaveable { mutableStateOf("") }
     var permGuide by remember { mutableStateOf<Macro?>(null) }
     var showImport by remember { mutableStateOf(false) }
     var importText by remember { mutableStateOf("") }
+    var importPreview by remember { mutableStateOf<List<Macro>?>(null) }
+    var importError by remember { mutableStateOf(false) }
+    var confirmEnable by remember { mutableStateOf<Macro?>(null) }
+    var confirmTest by remember { mutableStateOf<Macro?>(null) }
+    var confirmTemplate by remember { mutableStateOf<Macro?>(null) }
     var showAiSettings by remember { mutableStateOf(false) }
     var aiKeyInput by remember { mutableStateOf("") }
+    var aiKeySet by remember { mutableStateOf(false) }
+    var aiKeyError by remember { mutableStateOf(false) }
+    var savingAiKey by remember { mutableStateOf(false) }
     var wConstraint by rememberSaveable { mutableStateOf(ConstraintType.NONE.name) }
     var wName by rememberSaveable { mutableStateOf("") }
     var wStep by rememberSaveable { mutableIntStateOf(1) }
 
-    fun reload() { macros = store.load() }
-    fun saveMacros(list: List<Macro>) { store.save(list); macros = list }
+    fun afterMacroChange(id: Long) {
+        Engine.syncAlarm(context, id)
+        DeviceMonitorService.refresh(context)
+        (context as? MainActivity)?.refreshNfcReader()
+    }
+
+    fun setMacroEnabled(id: Long, enabled: Boolean) {
+        macros = store.update { list -> list.map { if (it.id == id) it.copy(enabled = enabled) else it } }
+        afterMacroChange(id)
+    }
     fun startWizard(m: Macro?) {
         if (m != null) {
             editingId = m.id; wTrigger = m.trigger.name; wParam = m.triggerParam.ifBlank { if (m.trigger == TriggerType.TIME) "22:00" else "" }
-            wActions = m.actions.map { it.type.name }.toSet()
-            wLaunchParam = m.actions.firstOrNull { it.type == ActionType.LAUNCH_APP }?.param ?: ""
-            wNotifParam = m.actions.firstOrNull { it.type == ActionType.NOTIFICATION }?.param ?: ""
-            wSpeakParam = m.actions.firstOrNull { it.type == ActionType.SPEAK }?.param ?: ""
-            wActionTexts = m.actions.filter { it.type == ActionType.OPEN_URL || it.type == ActionType.SHARE_TEXT || it.type == ActionType.SMS_COMPOSE || it.type == ActionType.CALENDAR_ADD || it.type == ActionType.MEMO_SAVE || it.type == ActionType.CLIPBOARD_COPY || it.type == ActionType.WALLPAPER || it.type == ActionType.WAIT || it.type == ActionType.WEB_REQUEST || it.type == ActionType.REPEAT || it.type == ActionType.AI_ASK || it.type == ActionType.VIDEO_PLAY || it.type == ActionType.PLAYLIST_PLAY || it.type == ActionType.WIDGET_SET || it.type == ActionType.COMMAND_RUN || it.type == ActionType.JS_RUN }.associate { it.type.name to it.param }
+            wActions = m.actions
             wConstraintParam = m.constraintParam
             wConstraint = m.constraintType.name; wName = m.name
         } else {
             editingId = -1L; wTrigger = TriggerType.TIME.name; wParam = "22:00"
-            wActions = setOf(ActionType.NOTIFICATION.name); wLaunchParam = ""; wNotifParam = ""; wSpeakParam = ""; wActionTexts = emptyMap(); wConstraint = ConstraintType.NONE.name; wConstraintParam = ""; wName = ""
+            wActions = listOf(ActionItem(ActionType.NOTIFICATION)); wConstraint = ConstraintType.NONE.name; wConstraintParam = ""; wName = ""
         }
         wStep = 1; screen = "wizard"
     }
@@ -315,34 +381,33 @@ fun KikkakeApp() {
     fun runTest(m: Macro) {
         // 声で知らせる等の完了待ちがあるため、テストはバックグラウンドで実行する
         scope.launch {
-            val r = withContext(Dispatchers.IO) { Engine.executeTest(context, m) }
-            val msg = when (r) {
-                Engine.ExecResult.OK -> "動いたよ ✓"
-                Engine.ExecResult.PARTIAL_OK -> "一部の動作は許可が足りなくて動かなかったよ。下の「権限チェック」を見てね"
-                Engine.ExecResult.BLOCKED_BY_PERMISSION -> "1つも動かなかったよ。許可が足りないみたい。下の「権限チェック」を見てね"
-                else -> "今は動かせる動作がなかったよ"
-            }
-            snackbarHost.showSnackbar(msg)
-            reload()
+            val result = withContext(Dispatchers.IO) { Engine.executeTest(context, m) }
+            snackbarHost.showSnackbar(result.message)
         }
     }
 
     // 削除は編集画面（ウィザード）の中から行う。消しても「元に戻す」で取り消せる（v2.13.0でタイルから移設）
+    fun testWithConfirmation(macro: Macro) {
+        if (macro.actions.any { it.type.needsActivationConfirmation }) confirmTest = macro else runTest(macro)
+    }
+
     fun deleteMacro(m: Macro) {
-        Engine.cancelTimeAlarm(context, m)
-        saveMacros(macros.filter { it.id != m.id })
+        macros = store.update { it.filter { entry -> entry.id != m.id } }
+        afterMacroChange(m.id)
         scope.launch {
             val res = snackbarHost.showSnackbar("「${m.name}」を消したよ", actionLabel = "元に戻す", duration = SnackbarDuration.Short)
             if (res == SnackbarResult.ActionPerformed) {
-                saveMacros(store.load() + m)
-                Engine.scheduleTimeAlarm(context, m); Engine.scheduleSunAlarm(context, m)
+                macros = store.update { list -> if (list.any { it.id == m.id }) list else list + m }
+                afterMacroChange(m.id)
             }
         }
     }
 
-    fun addMacro(m: Macro, message: String) {
-        saveMacros(macros + m)
-        Engine.scheduleTimeAlarm(context, m); Engine.scheduleSunAlarm(context, m)
+    fun addMacro(draft: Macro, message: String) {
+        val (all, created) = store.add(listOf(draft))
+        macros = all
+        val m = created.single()
+        afterMacroChange(m.id)
         if (missingPermKeys(context, listOf(m)).isNotEmpty()) permGuide = m
         highlightId = m.id
         tryNowId = m.id
@@ -356,10 +421,25 @@ fun KikkakeApp() {
 
     if (pickerTarget.isNotEmpty()) {
         BackHandler { pickerTarget = "" }
+        val actionIndex = pickerTarget.substringAfter("action:", "").toIntOrNull()
+        val triggerSelection = pickerTarget == "trigger"
         AppPickerScreen(
-            title = if (pickerTarget == "trigger") "どのアプリを開いたら？" else "どのアプリを起動する？",
-            selected = if (pickerTarget == "trigger") wParam else wLaunchParam,
-            onSelect = { pkg -> if (pickerTarget == "trigger") { wParam = if (wTrigger == TriggerType.NOTIFICATION_POSTED.name) { val kw = wParam.substringAfter("|", ""); if (kw.isBlank()) pkg else "$pkg|$kw" } else pkg } else wLaunchParam = pkg; pickerTarget = "" },
+            title = when {
+                !triggerSelection -> "どのアプリを起動する？"
+                wTrigger == TriggerType.APP_CLOSED.name -> "どのアプリを閉じたら？"
+                wTrigger == TriggerType.NOTIFICATION_POSTED.name -> "どのアプリの通知？"
+                else -> "どのアプリを開いたら？"
+            },
+            selected = if (triggerSelection) wParam.substringBefore("|") else actionIndex?.let { wActions.getOrNull(it)?.param }.orEmpty(),
+            onSelect = { pkg ->
+                if (triggerSelection) {
+                    val keyword = wParam.substringAfter("|", "")
+                    wParam = if (wTrigger == TriggerType.NOTIFICATION_POSTED.name && keyword.isNotBlank()) "$pkg|$keyword" else pkg
+                } else {
+                    wActions = wActions.mapIndexed { index, item -> if (index == actionIndex) item.copy(param = pkg) else item }
+                }
+                pickerTarget = ""
+            },
             onBack = { pickerTarget = "" }
         )
         return
@@ -368,13 +448,12 @@ fun KikkakeApp() {
     if (screen == "wizard") {
         BackHandler { if (wStep > 1) wStep-- else screen = "home" }
         WizardScreen(
-            step = wStep, triggerName = wTrigger, param = wParam, actionNames = wActions, launchParam = wLaunchParam,
+            step = wStep, triggerName = wTrigger, param = wParam, actions = wActions,
             constraintName = wConstraint, name = wName, isEditing = editingId > 0,
             onTrigger = { wTrigger = it; wParam = when (it) { TriggerType.TIME.name -> "22:00"; TriggerType.BATTERY_LOW.name -> "20%"; TriggerType.BATTERY_RISES.name -> "80%"; TriggerType.SUN_EVENT.name -> "sunset"; TriggerType.LOCATION.name -> "arrive"; TriggerType.DND_STATE.name, TriggerType.POWER_SAVE.name, TriggerType.AIRPLANE.name -> "on"; else -> "" } },
             onParam = { wParam = it },
-            onToggleAction = { n -> wActions = if (wActions.contains(n)) { if (wActions.size > 1) wActions - n else wActions } else wActions + n },
-            onLaunchParam = { wLaunchParam = it },
-            notifParam = wNotifParam, speakParam = wSpeakParam, onNotifParam = { wNotifParam = it }, onSpeakParam = { wSpeakParam = it }, actionTexts = wActionTexts, onActionText = { t, v -> wActionTexts = wActionTexts + (t to v) }, constraintParam = wConstraintParam, onConstraintParam = { wConstraintParam = it },
+            onActions = { wActions = it },
+            constraintParam = wConstraintParam, onConstraintParam = { wConstraintParam = it },
             onOpenPicker = { pickerTarget = it },
             onConstraint = { wConstraint = it }, onName = { wName = it },
             onDelete = if (editingId > 0) { { val m = macros.find { it.id == editingId }; if (m != null) { deleteMacro(m); screen = "home" } } } else null,
@@ -382,15 +461,21 @@ fun KikkakeApp() {
             onBack = { if (wStep > 1) wStep-- else screen = "home" },
             onSave = {
                 val t = TriggerType.valueOf(wTrigger)
-                val items = ActionType.values().filter { wActions.contains(it.name) }.map { at -> ActionItem(at, when (at) { ActionType.LAUNCH_APP -> wLaunchParam; ActionType.NOTIFICATION -> wNotifParam; ActionType.SPEAK -> wSpeakParam; ActionType.OPEN_URL, ActionType.SHARE_TEXT, ActionType.SMS_COMPOSE, ActionType.CALENDAR_ADD, ActionType.MEMO_SAVE, ActionType.CLIPBOARD_COPY, ActionType.WALLPAPER, ActionType.WAIT, ActionType.WEB_REQUEST, ActionType.REPEAT, ActionType.AI_ASK, ActionType.VIDEO_PLAY, ActionType.PLAYLIST_PLAY, ActionType.WIDGET_SET, ActionType.COMMAND_RUN, ActionType.JS_RUN -> wActionTexts[at.name] ?: ""; else -> "" }) }
+                val items = wActions
                 val nm = wName.ifBlank { Logic.autoName(t, items) }
                 if (editingId > 0) {
-                    val old = macros.find { it.id == editingId }
-                    val updated = Macro(id = editingId, name = nm, trigger = t, triggerParam = wParam, actions = items, constraintType = ConstraintType.valueOf(wConstraint), constraintParam = wConstraintParam, enabled = old?.enabled ?: true, lastRunAt = old?.lastRunAt ?: 0L)
-                    if (old != null) Engine.cancelTimeAlarm(context, old)
-                    saveMacros(macros.map { if (it.id == editingId) updated else it })
-                    Engine.scheduleTimeAlarm(context, updated); Engine.scheduleSunAlarm(context, updated)
-                    if (missingPermKeys(context, listOf(updated)).isNotEmpty()) permGuide = updated
+                    macros = store.update { list ->
+                        list.map { current ->
+                            if (current.id == editingId) current.copy(
+                                name = nm, trigger = t, triggerParam = wParam, actions = items,
+                                constraintType = ConstraintType.valueOf(wConstraint), constraintParam = wConstraintParam
+                            ) else current
+                        }
+                    }
+                    afterMacroChange(editingId)
+                    macros.find { it.id == editingId && it.enabled }?.let {
+                        if (missingPermKeys(context, listOf(it)).isNotEmpty()) permGuide = it
+                    }
                     Toast.makeText(context, "直したよ", Toast.LENGTH_SHORT).show()
                 } else {
                     val m = Macro(id = System.currentTimeMillis(), name = nm, trigger = t, triggerParam = wParam, actions = items, constraintType = ConstraintType.valueOf(wConstraint), constraintParam = wConstraintParam, enabled = true)
@@ -408,52 +493,109 @@ fun KikkakeApp() {
         return
     }
 
-    permGuide?.let { g -> PermGuideDialog(macro = g, tick = resumeTick, onClose = { permGuide = null }, onBackToFeed = { permGuide = null; screen = "feed" }) }
+    permGuide?.let { g -> PermGuideDialog(macro = g, tick = resumeTick, onClose = { permGuide = null }, onBackToFeed = { permGuide = null; screen = "feed" }, onStartMonitoring = { setMonitoring(true) }) }
     if (showImport) {
+        val preview = importPreview
         AlertDialog(
             onDismissRequest = { showImport = false },
-            title = { Text("自動化を読み込む") },
+            title = { Text(if (preview == null) "自動化を読み込む" else "読み込む内容を確認") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("書き出した文を貼り付けてね。今ある自動化は消えず、後ろに足されます。", fontSize = 14.sp)
-                    OutlinedTextField(value = importText, onValueChange = { importText = it }, modifier = Modifier.fillMaxWidth().height(140.dp), shape = RoundedCornerShape(16.dp))
+                    if (preview == null) {
+                        Text("書き出した文を貼り付けてください。追加される自動化はオフの状態になります。")
+                        OutlinedTextField(value = importText, onValueChange = { importText = it; importError = false },
+                            modifier = Modifier.fillMaxWidth().height(140.dp), isError = importError)
+                        if (importError) Text("読み込めませんでした。書き出した文を確認してください。")
+                    } else {
+                        LazyColumn(Modifier.heightIn(max = 250.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            items(preview) { macro ->
+                                Column {
+                                    Text(macro.name, fontWeight = FontWeight.Bold)
+                                    Text("きっかけ：${macro.trigger.label} ${macro.triggerParam}")
+                                    macro.actions.forEach { item ->
+                                        Text(item.type.label + if (item.param.isNotBlank()) "：${item.param}" else "")
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             },
             confirmButton = {
                 TextButton(onClick = {
-                    val imported = importJson(importText)
-                    showImport = false
-                    if (imported != null && imported.isNotEmpty()) {
-                        saveMacros(macros + imported)
-                        imported.forEach { Engine.scheduleTimeAlarm(context, it); Engine.scheduleSunAlarm(context, it) }
-                        scope.launch { snackbarHost.showSnackbar("${imported.size}件 読み込んだよ") }
+                    if (preview == null) {
+                        importPreview = importJson(importText)?.takeIf { it.isNotEmpty() }
+                        importError = importPreview == null
                     } else {
-                        scope.launch { snackbarHost.showSnackbar("読み込めなかった。文を確認してね") }
+                        macros = store.add(preview).first
+                        showImport = false
+                        screen = "home"
+                        scope.launch { snackbarHost.showSnackbar("${preview.size}件をオフの状態で追加しました") }
                     }
-                }) { Text("読み込む") }
+                }) { Text(if (preview == null) "内容を確認" else "オフのまま追加") }
             },
             dismissButton = { TextButton(onClick = { showImport = false }) { Text("やめる") } }
         )
     }
+    val (riskMacro, riskTitle, riskButton, onRiskConfirm) = when {
+        confirmEnable != null -> ActionConfirmation(confirmEnable, "自動化をオンにしますか？", "オンにする") { macro ->
+            setMacroEnabled(macro.id, true)
+            if (missingPermKeys(context, listOf(macro)).isNotEmpty()) permGuide = macro
+        }
+        confirmTest != null -> ActionConfirmation(confirmTest, "この動作を試しますか？", "試す", ::runTest)
+        confirmTemplate != null -> ActionConfirmation(confirmTemplate, "この自動化を追加しますか？", "追加する") { macro ->
+            addMacro(macro, "追加したよ！「${macro.name}」")
+            screen = "home"
+        }
+        else -> ActionConfirmation(null, "", "", {})
+    }
+    if (riskMacro != null) {
+        fun dismissRisk() { confirmEnable = null; confirmTest = null; confirmTemplate = null }
+        AlertDialog(
+            onDismissRequest = ::dismissRisk,
+            title = { Text(riskTitle) },
+            text = {
+                Column(Modifier.heightIn(max = 250.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    riskMacro.actions.filter { it.type.needsActivationConfirmation }.forEach { item ->
+                        val explanation = when (item.type) {
+                            ActionType.WEATHER_NOTIFY -> "おおよその位置を Open-Meteo に送ります。"
+                            ActionType.WEB_REQUEST -> "次の送信先にアクセスします。 ${item.param}"
+                            else -> item.param
+                        }
+                        Text(item.type.label, fontWeight = FontWeight.Bold)
+                        Text(explanation)
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { dismissRisk(); onRiskConfirm(riskMacro) }) { Text(riskButton) } },
+            dismissButton = { TextButton(onClick = ::dismissRisk) { Text("やめる") } }
+        )
+    }
     if (showAiSettings) {
         AlertDialog(
-            onDismissRequest = { showAiSettings = false },
+            onDismissRequest = { if (!savingAiKey) showAiSettings = false },
             title = { Text("AIに聞く の設定") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("対応する端末では、端末の中のAI（Gemini Nano）がキーなしで答えます。使えない端末では、下のキーで Gemini API に聞きます。", fontSize = 14.sp)
-                    OutlinedTextField(value = aiKeyInput, onValueChange = { aiKeyInput = it }, label = { Text("Gemini APIキー（任意）") }, modifier = Modifier.fillMaxWidth(), singleLine = true, shape = RoundedCornerShape(16.dp))
-                    Text("キーはこの端末の中だけに保存されます。", fontSize = 13.sp, color = Palette.InkSoft)
+                    Text("まず端末内の Gemini Nano を試します。キーを保存すると、端末内で回答できない時に質問文を Google の Gemini API に送信します。", fontSize = 14.sp)
+                    OutlinedTextField(value = aiKeyInput, onValueChange = { aiKeyInput = it }, label = { Text("Gemini APIキー（任意）") }, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth(), singleLine = true, shape = RoundedCornerShape(16.dp))
+                    Text("キーは端末内で暗号化し、バックアップに含めません。空欄で保存すると削除します。", fontSize = 13.sp, color = Palette.InkSoft)
+                    if (aiKeyError) Text("キーを保存できませんでした。", color = Palette.Pink)
                 }
             },
             confirmButton = {
-                TextButton(onClick = {
-                    StateStore(context).aiApiKey = aiKeyInput.trim()
-                    showAiSettings = false
-                    scope.launch { snackbarHost.showSnackbar("保存したよ") }
+                TextButton(enabled = !savingAiKey, onClick = {
+                    val key = aiKeyInput.trim()
+                    savingAiKey = true
+                    scope.launch {
+                        val saved = withContext(Dispatchers.IO) { runCatching { stateStore.aiApiKey = key }.isSuccess }
+                        savingAiKey = false
+                        aiKeyError = !saved
+                        if (saved) { aiKeySet = key.isNotBlank(); showAiSettings = false; aiKeyInput = "" }
+                    }
                 }) { Text("保存する") }
             },
-            dismissButton = { TextButton(onClick = { showAiSettings = false }) { Text("やめる") } }
+            dismissButton = { TextButton(enabled = !savingAiKey, onClick = { showAiSettings = false; aiKeyInput = "" }) { Text("やめる") } }
         )
     }
 
@@ -463,22 +605,28 @@ fun KikkakeApp() {
             Toast.makeText(context, "「${t.macroName}」はもうあるよ", Toast.LENGTH_SHORT).show()
         } else {
             val m = Macro(id = System.currentTimeMillis() + t.title.hashCode(), name = t.macroName, trigger = t.trigger, triggerParam = t.param, actions = t.actions, constraintType = t.constraintType, enabled = true)
-            addMacro(m, "追加したよ！「${t.macroName}」")
-            screen = "home"
+            if (m.actions.any { it.type.needsActivationConfirmation }) {
+                confirmTemplate = m
+            } else {
+                addMacro(m, "追加したよ！「${t.macroName}」")
+                screen = "home"
+            }
         }
     }
 
     if (screen == "customize") {
+        LaunchedEffect(stateStore) { aiKeySet = withContext(Dispatchers.IO) { stateStore.aiApiKey.isNotBlank() } }
         BackHandler { screen = "home" }
         CustomizeScreen(
-            aiKeySet = StateStore(context).aiApiKey.isNotBlank(),
+            aiKeySet = aiKeySet,
             onBack = { screen = "home" },
-            onOpenAiSettings = { aiKeyInput = StateStore(context).aiApiKey; showAiSettings = true },
+            onOpenAiSettings = { aiKeyInput = ""; aiKeyError = false; showAiSettings = true },
             onExport = {
                 val send = Intent(Intent.ACTION_SEND).apply { type = "text/plain"; putExtra(Intent.EXTRA_TEXT, exportJson(macros)) }
                 context.startActivity(Intent.createChooser(send, "自動化を書き出す"))
             },
-            onOpenImport = { importText = ""; showImport = true },
+            onOpenImport = { importText = ""; importPreview = null; importError = false; showImport = true },
+            monitoringEnabled = monitoringEnabled, monitoringRunning = monitoringRunning, onToggleMonitoring = { setMonitoring(it) },
             dayFeedEnabled = dayFeedEnabled,
             dayFeedPermMissing = !Engine.hasCalendarReadPermission(context),
             onToggleDayFeed = { on ->
@@ -496,7 +644,7 @@ fun KikkakeApp() {
             bookmarks = bookmarks,
             onUse = useTemplate,
             onToggleBookmark = toggleBookmark,
-            onBack = { screen = bookmarksReturn }
+            onBack = { screen = bookmarksReturn }, refreshKey = resumeTick, monitoringRunning = monitoringRunning
         )
         return
     }
@@ -524,7 +672,7 @@ fun KikkakeApp() {
             onToggleBookmark = toggleBookmark,
             onOpenBookmarks = { bookmarksReturn = "feed"; screen = "bookmarks" },
             dayFeedEnabled = dayFeedEnabled,
-            refreshKey = resumeTick
+            refreshKey = resumeTick, monitoringRunning = monitoringRunning
         )
         return
     }
@@ -537,7 +685,7 @@ fun KikkakeApp() {
         snackbarHost = { SnackbarHost(snackbarHost) },
         floatingActionButton = {
             Box(Modifier.clip(RoundedCornerShape(999.dp)).background(solidBrush(Palette.Pink)).pressable { startWizard(null) }.padding(horizontal = 20.dp, vertical = 14.dp)) {
-                Text("＋ つくる", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                Text("＋ つくる", color = Palette.OnSolid, fontWeight = FontWeight.Bold, fontSize = 15.sp)
             }
         }
     ) { pad ->
@@ -578,13 +726,19 @@ fun KikkakeApp() {
                             MacroTile(
                                 macro = m, highlighted = m.id == highlightId,
                                 justAdded = m.id == tryNowId,
-                                onTryNow = { tryNowId = -1L; runTest(m) },
+                                onTryNow = { tryNowId = -1L; testWithConfirmation(m) },
                                 onToggle = {
-                                    val updated = m.copy(enabled = !m.enabled)
-                                    saveMacros(macros.map { if (it.id == m.id) updated else it })
-                                    if (updated.enabled) { Engine.scheduleTimeAlarm(context, updated); Engine.scheduleSunAlarm(context, updated) } else Engine.cancelTimeAlarm(context, updated)
+                                    val configuration = configurationError(m.trigger, m.triggerParam, m.actions)
+                                    if (!m.enabled && configuration != null) {
+                                        scope.launch { snackbarHost.showSnackbar(configuration) }
+                                    } else if (!m.enabled && m.actions.any { it.type.needsActivationConfirmation }) {
+                                        confirmEnable = m
+                                    } else {
+                                        setMacroEnabled(m.id, !m.enabled)
+                                        if (!m.enabled && missingPermKeys(context, listOf(m)).isNotEmpty()) permGuide = m
+                                    }
                                 },
-                                onTest = { runTest(m) },
+                                onTest = { testWithConfirmation(m) },
                                 onEdit = { startWizard(m) }
                             )
                         }
@@ -592,8 +746,8 @@ fun KikkakeApp() {
                     if (pair.size == 1) Spacer(Modifier.weight(1f))
                 }
             }
-            item { RunLogSection(stateStore.runLog) }
-            item { PermissionSection(resumeTick, macros) }
+            item { RunLogSection(runLog) }
+            item { PermissionSection(resumeTick, macros, onStartMonitoring = { setMonitoring(true) }) }
             item { Spacer(Modifier.height(88.dp)) }
         }
     }
@@ -601,8 +755,12 @@ fun KikkakeApp() {
 
 // カスタマイズ画面（v2.12.0）：設定関連をマイセットから集約。色は「設定・情報＝水色」で統一する
 @Composable
-fun CustomizeScreen(aiKeySet: Boolean, onBack: () -> Unit, onOpenAiSettings: () -> Unit, onExport: () -> Unit, onOpenImport: () -> Unit, dayFeedEnabled: Boolean = false, dayFeedPermMissing: Boolean = false, onToggleDayFeed: (Boolean) -> Unit = {}) {
-    Column(Modifier.fillMaxSize().statusBarsPadding().padding(horizontal = 20.dp)) {
+fun CustomizeScreen(
+    aiKeySet: Boolean, onBack: () -> Unit, onOpenAiSettings: () -> Unit, onExport: () -> Unit, onOpenImport: () -> Unit,
+    dayFeedEnabled: Boolean = false, dayFeedPermMissing: Boolean = false, onToggleDayFeed: (Boolean) -> Unit = {},
+    monitoringEnabled: Boolean = false, monitoringRunning: Boolean = false, onToggleMonitoring: (Boolean) -> Unit = {}
+) {
+    Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp)) {
         Spacer(Modifier.height(12.dp))
         Text("← マイセット", color = Palette.Sky, fontWeight = FontWeight.Bold, fontSize = 15.sp, modifier = Modifier.clickable { onBack() }.padding(vertical = 6.dp))
         Text("カスタマイズ", fontSize = 28.sp, fontWeight = FontWeight.Bold, color = Palette.Ink)
@@ -623,8 +781,26 @@ fun CustomizeScreen(aiKeySet: Boolean, onBack: () -> Unit, onOpenAiSettings: () 
                         Text("今日のおすすめ（カレンダー連動）", fontWeight = FontWeight.Bold, color = Palette.Ink, fontSize = 16.sp, modifier = Modifier.weight(1f))
                         Switch(checked = dayFeedEnabled, onCheckedChange = { onToggleDayFeed(it) })
                     }
-                    Text("ONにすると、その日の予定に合うテンプレがフィードの上に来ます。読むのは予定の時刻と件数だけで、端末の外に送りません。", color = Palette.InkSoft, fontSize = 13.sp, lineHeight = 21.sp)
-                    if (dayFeedEnabled && dayFeedPermMissing) Text("カレンダーの許可がもらえていないので、今は曜日と時間帯で選んでいます。", color = Palette.Orange, fontSize = 13.sp, lineHeight = 21.sp)
+                    Text("ONにすると、その日の予定に合うテンプレがフィードの上に来ます。予定の時刻・件数・参加者の有無だけを端末内で使います。", color = Palette.InkSoft, fontSize = 13.sp, lineHeight = 21.sp)
+                    if (dayFeedEnabled && dayFeedPermMissing) Text("カレンダーを許可するまで、曜日と時間帯で選びます。", color = Palette.Orange, fontSize = 13.sp, lineHeight = 21.sp)
+                }
+            }
+            Box(Modifier.fillMaxWidth().glass(20, Palette.GlassCard).padding(16.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("バックグラウンド監視", fontWeight = FontWeight.Bold, color = Palette.Ink,
+                            fontSize = 16.sp, modifier = Modifier.weight(1f))
+                        Switch(checked = monitoringEnabled, onCheckedChange = onToggleMonitoring,
+                            modifier = Modifier.semantics { contentDescription = "バックグラウンド監視" })
+                    }
+                    Text(
+                        when {
+                            monitoringRunning -> "監視中。通知から停止できます。"
+                            monitoringEnabled -> "待機中。対象の自動化がオンになると監視を開始します。"
+                            else -> "充電、有線ヘッドホン、Wi-Fi、電池、アプリ開閉、場所に必要です。監視中は通知を表示します。"
+                        },
+                        color = Palette.InkSoft, fontSize = 13.sp, lineHeight = 21.sp
+                    )
                 }
             }
             Box(Modifier.fillMaxWidth().glass(20, Palette.GlassCard).padding(16.dp)) {
@@ -669,28 +845,24 @@ data class DayFeedUi(val stripText: String, val recommended: List<Template>)
 fun rememberDayFeed(enabled: Boolean, macros: List<Macro>, refreshKey: Int): DayFeedUi? {
     val context = LocalContext.current
     val addedNames = macros.map { it.name }.toSet()
-    val state by produceState<DayFeedUi?>(null, enabled, refreshKey, addedNames) {
-        if (!enabled) {
-            value = null
-            return@produceState
-        }
-        value = withContext(Dispatchers.IO) {
-            val cal = java.util.Calendar.getInstance().apply {
-                set(java.util.Calendar.HOUR_OF_DAY, 0); set(java.util.Calendar.MINUTE, 0); set(java.util.Calendar.SECOND, 0); set(java.util.Calendar.MILLISECOND, 0)
+    var state by remember(enabled, refreshKey, addedNames) { mutableStateOf<DayFeedUi?>(null) }
+    LaunchedEffect(context, enabled, refreshKey, addedNames) {
+        if (!enabled) return@LaunchedEffect
+        while (true) {
+            val now = java.time.ZonedDateTime.now()
+            val date = now.toLocalDate()
+            val dayStart = date.atStartOfDay(now.zone).toInstant().toEpochMilli()
+            val dayEnd = date.plusDays(1).atStartOfDay(now.zone).toInstant().toEpochMilli()
+            val evening = date.atTime(18, 0).atZone(now.zone).toInstant().toEpochMilli()
+            state = withContext(Dispatchers.IO) {
+                val events = Engine.readDayEvents(context, dayStart, dayEnd)
+                val face = if (events != null) DayLogic.faceFor(events, dayStart, dayEnd, evening)
+                    else DayLogic.fallbackFace(now.dayOfWeek.value % 7 + 1, now.hour)
+                val recommendations = DayLogic.recommendedFor(face, addedNames)
+                if (recommendations.isEmpty()) null else DayFeedUi(DayLogic.stripText(face, events != null), recommendations)
             }
-            val dayStart = cal.timeInMillis
-            val events = Engine.readDayEvents(context, dayStart)
-            val face: DayFace
-            val fromCalendar: Boolean
-            if (events != null) {
-                face = DayLogic.faceFor(events, dayStart)
-                fromCalendar = true
-            } else {
-                face = DayLogic.fallbackFace(cal.get(java.util.Calendar.DAY_OF_WEEK), java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY))
-                fromCalendar = false
-            }
-            val rec = DayLogic.recommendedFor(face, addedNames)
-            if (rec.isEmpty()) null else DayFeedUi(DayLogic.stripText(face, fromCalendar), rec)
+            val nextRefresh = minOf(dayEnd, now.plusHours(1).withMinute(0).withSecond(0).withNano(0).toInstant().toEpochMilli())
+            delay((nextRefresh - System.currentTimeMillis()).coerceAtLeast(1_000))
         }
     }
     return state
@@ -709,8 +881,8 @@ fun TodayStrip(text: String) {
 }
 
 @Composable
-fun FeedScreen(macros: List<Macro>, onUse: (Template) -> Unit, onOpenMySet: () -> Unit, showTrial: Boolean = false, onTrialPick: (String) -> Unit = {}, onTrialSkip: () -> Unit = {}, bookmarks: Set<String> = emptySet(), onToggleBookmark: (Template) -> Unit = {}, onOpenBookmarks: () -> Unit = {}, dayFeedEnabled: Boolean = false, refreshKey: Int = 0) {
-    val permNeeds = rememberPermNeeds()
+fun FeedScreen(macros: List<Macro>, onUse: (Template) -> Unit, onOpenMySet: () -> Unit, showTrial: Boolean = false, onTrialPick: (String) -> Unit = {}, onTrialSkip: () -> Unit = {}, bookmarks: Set<String> = emptySet(), onToggleBookmark: (Template) -> Unit = {}, onOpenBookmarks: () -> Unit = {}, dayFeedEnabled: Boolean = false, refreshKey: Int = 0, monitoringRunning: Boolean = false) {
+    val permNeeds = rememberPermNeeds(refreshKey, monitoringRunning)
     val dayFeed = rememberDayFeed(dayFeedEnabled, macros, refreshKey)
     val recNames = dayFeed?.recommended?.map { it.macroName }?.toSet() ?: emptySet()
     Box(Modifier.fillMaxSize().statusBarsPadding()) {
@@ -745,14 +917,14 @@ fun FeedScreen(macros: List<Macro>, onUse: (Template) -> Unit, onOpenMySet: () -
         Box(
             Modifier.align(Alignment.BottomCenter).padding(bottom = 22.dp).shadow(10.dp, RoundedCornerShape(999.dp)).clip(RoundedCornerShape(999.dp)).background(solidBrush(Palette.Pink)).pressable { onOpenMySet() }.padding(horizontal = 26.dp, vertical = 14.dp)
         ) {
-            Text("マイセット（${macros.size}件）", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+            Text("マイセット（${macros.size}件）", color = Palette.OnSolid, fontWeight = FontWeight.Bold, fontSize = 16.sp)
         }
     }
 }
 
 // ブックマークしたテンプレを見返す画面（v2.8.0）。カードはフィードと共通
 @Composable
-fun BookmarksScreen(macros: List<Macro>, bookmarks: Set<String>, onUse: (Template) -> Unit, onToggleBookmark: (Template) -> Unit, onBack: () -> Unit) {
+fun BookmarksScreen(macros: List<Macro>, bookmarks: Set<String>, onUse: (Template) -> Unit, onToggleBookmark: (Template) -> Unit, onBack: () -> Unit, refreshKey: Int = 0, monitoringRunning: Boolean = false) {
     BackHandler { onBack() }
     Box(Modifier.fillMaxSize().statusBarsPadding()) {
         Column(Modifier.fillMaxSize()) {
@@ -770,7 +942,7 @@ fun BookmarksScreen(macros: List<Macro>, bookmarks: Set<String>, onUse: (Templat
             if (saved.isEmpty()) {
                 Text("まだブックマークがないよ。\n気になるカードの右上にある、しおりのマークを押すと、ここに貯まります。", color = Palette.InkSoft, fontSize = 15.sp, lineHeight = 24.sp, modifier = Modifier.padding(horizontal = 20.dp, vertical = 18.dp))
             } else {
-                val permNeeds = rememberPermNeeds()
+                val permNeeds = rememberPermNeeds(refreshKey, monitoringRunning)
                 LazyColumn(contentPadding = PaddingValues(bottom = 40.dp, top = 14.dp), modifier = Modifier.fillMaxSize().padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                     itemsIndexed(saved) { _, iv -> FeedCard(iv.value, iv.index, added = macros.any { it.name == iv.value.macroName }, onUse = { onUse(iv.value) }, bookmarked = true, onToggleBookmark = { onToggleBookmark(iv.value) }, missingKeys = permNeeds[iv.value.macroName] ?: emptySet()) }
                 }
@@ -782,10 +954,16 @@ fun BookmarksScreen(macros: List<Macro>, bookmarks: Set<String>, onUse: (Templat
 // テンプレ全件の「足りない許可」を一括で先に計算する（カードごとに判定を回さない＝フィードの軽量化、v2.9.0）
 // v2.13.3：要否だけでなくキー自体を返す（カードに「何の許可が要るか」を書くため）
 @Composable
-fun rememberPermNeeds(): Map<String, Set<String>> {
+fun rememberPermNeeds(tick: Int = 0, monitoringRunning: Boolean = false): Map<String, Set<String>> {
     val context = LocalContext.current
     // 許可チェックはスナップショット1回だけ。51件ぶんシステムへ聞き直さない（v2.11.0）
-    return remember { val s = Engine.snapshotPermState(context); Templates.associate { t -> t.macroName to missingPermKeys(listOf(Macro(0, t.macroName, t.trigger, t.param, t.actions, t.constraintType)), s) } }
+    return remember(context, tick, monitoringRunning) {
+        val state = Engine.snapshotPermState(context)
+        Templates.associate { template ->
+            val macro = Macro(0, template.macroName, template.trigger, template.param, template.actions, template.constraintType)
+            template.macroName to missingPermKeys(listOf(macro), state)
+        }
+    }
 }
 
 // 許可キーの短い呼び名（カードの「許可が要る：◯◯」表示用）
@@ -797,6 +975,7 @@ fun permKeyLabel(key: String): String = when (key) {
     "usage" -> "使用状況"
     "location" -> "位置情報"
     "bt" -> "Bluetooth"
+    "monitor" -> "バックグラウンド監視"
     "notiflisten" -> "通知へのアクセス"
     "calendar" -> "カレンダー"
     else -> key
@@ -867,7 +1046,7 @@ fun FeedCard(t: Template, index: Int, added: Boolean, onUse: () -> Unit, modifie
                         FeedChip(t.constraintType.label, Palette.PurpleBg, Palette.Purple)
                     }
                 }
-                if (t.trigger == TriggerType.BATTERY_LOW || t.trigger == TriggerType.WIFI_CONNECTED || t.trigger == TriggerType.APP_LAUNCH || t.trigger == TriggerType.APP_CLOSED || t.trigger == TriggerType.LOCATION) Text("※ 少し遅れて動きます", color = Palette.InkSoft, fontSize = 13.sp)
+                if (t.trigger.needsDeviceMonitor) Text("バックグラウンド監視が必要です", color = Palette.InkSoft, fontSize = 13.sp)
             }
             // 許可の表示はボタンと並ぶので、ピル型にすると「押せるもの」に見える。平らなラベル（点＋文字）にして、状態表示だと分かる形にする（v2.13.3）。何の許可かも書く
             // v2.13.4：ボタン行と横並びだと、バッジ＋大きい文字設定でラベルの場所が潰れて名前が「…」だけになった（実機確認）。ボタン行の上に独立した行として置く
@@ -875,7 +1054,7 @@ fun FeedCard(t: Template, index: Int, added: Boolean, onUse: () -> Unit, modifie
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                     Box(Modifier.size(7.dp).clip(RoundedCornerShape(999.dp)).background(if (missingKeys.isNotEmpty()) Palette.Sky else Palette.Pink))
                     Text(
-                        if (missingKeys.isEmpty()) "すぐ試せる" else "許可が要る：" + missingKeys.take(2).joinToString("・") { permKeyLabel(it) } + if (missingKeys.size > 2) " ほか" else "",
+                        if (missingKeys.isEmpty()) "すぐ試せる" else "設定が要る：" + missingKeys.take(2).joinToString("・") { permKeyLabel(it) } + if (missingKeys.size > 2) " ほか" else "",
                         color = Palette.InkSoft, fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
                     )
                 }
@@ -883,7 +1062,7 @@ fun FeedCard(t: Template, index: Int, added: Boolean, onUse: () -> Unit, modifie
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (t.badge.isNotBlank()) {
                     Box(Modifier.clip(RoundedCornerShape(999.dp)).background(solidBrush(Palette.Pink)).padding(horizontal = 10.dp, vertical = 5.dp)) {
-                        Text(t.badge, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                        Text(t.badge, color = Palette.OnSolid, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                     }
                 }
                 // 「今日のおすすめ」の印（v2.14.0）。水色＝情報の色で、静かに付ける
@@ -899,7 +1078,7 @@ fun FeedCard(t: Template, index: Int, added: Boolean, onUse: () -> Unit, modifie
                     }
                 } else {
                     Box(Modifier.clip(RoundedCornerShape(999.dp)).background(solidBrush(Palette.Pink)).pressable { onUse() }.padding(horizontal = 16.dp, vertical = 9.dp)) {
-                        Text("これを使う", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                        Text("これを使う", color = Palette.OnSolid, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                     }
                 }
             }
@@ -916,23 +1095,27 @@ fun FeedChip(text: String, bg: Color, fg: Color) {
 }
 
 @Composable
-fun RunLogSection(runLog: String) {
-    data class Entry(val name: String, val at: Long, val failReason: String?)
-    val entries = runLog.split("\n").filter { it.isNotBlank() }.take(5).mapNotNull {
-        val parts = it.split("|")
-        if (parts.size >= 2) Entry(parts[0], parts[1].toLongOrNull() ?: 0L, if (parts.size >= 3 && parts[2].startsWith("F:")) parts[2].removePrefix("F:") else null) else null
-    }
+fun RunLogSection(entries: List<RunEntry>) {
     if (entries.isEmpty()) return
     Box(Modifier.fillMaxWidth().glass(20, Palette.GlassCard).padding(16.dp)) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("最近の実行", fontWeight = FontWeight.Bold, fontSize = 18.sp, color = Palette.Ink)
-            entries.forEach { e ->
-                val time = SimpleDateFormat("M月d日 HH:mm", Locale.JAPAN).format(Date(e.at))
-                if (e.failReason == null) {
-                    Text("✓ ${e.name}（$time）", fontSize = 15.sp, color = Palette.Ink, lineHeight = 24.sp)
-                } else {
-                    Text("⚠ ${e.name}（$time）${e.failReason.removeSuffix("なかった")}なくて、動かなかった", fontSize = 15.sp, color = Palette.Orange, lineHeight = 24.sp)
+            Text("最近の実行", fontWeight = FontWeight.Bold, color = Palette.Ink)
+            entries.forEach { entry ->
+                val time = SimpleDateFormat("M月d日 HH:mm", Locale.JAPAN).format(Date(entry.time))
+                val marker = when (entry.status) {
+                    "ok" -> "✓"
+                    "ready" -> "通知"
+                    "partial" -> "一部実行"
+                    "skip" -> "見送り"
+                    else -> "失敗"
                 }
+                val color = when (entry.status) {
+                    "ok" -> Palette.Ink
+                    "ready" -> Palette.Sky
+                    else -> Palette.Orange
+                }
+                Text("$marker ${entry.name}（$time）", fontSize = 15.sp, color = color, lineHeight = 22.sp)
+                if (entry.status != "ok" && entry.detail.isNotBlank()) Text(entry.detail, color = Palette.InkSoft, fontSize = 13.sp)
             }
         }
     }
@@ -961,7 +1144,7 @@ fun HelpScreen(onBack: () -> Unit) {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("困ったときは", fontWeight = FontWeight.Bold, fontSize = 18.sp, color = Palette.Ink)
                 HelpTip("動かない時は、マイセットの「権限チェック」を見てね。足りない許可があると動きません。")
-                HelpTip("電池・Wi-Fi・アプリ起動のきっかけは、約15分ごとにチェックするので少し遅れて動きます。")
+                HelpTip("充電・有線ヘッドホン・Wi-Fi・電池・アプリ開閉・場所には、バックグラウンド監視が必要です。")
             }
         }
         Spacer(Modifier.height(24.dp))
@@ -1006,14 +1189,15 @@ fun HelpTip(text: String) {
 }
 
 @Composable
-fun PermissionSection(tick: Int, macros: List<Macro>) {
+fun PermissionSection(tick: Int, macros: List<Macro>, onStartMonitoring: () -> Unit = {}) {
     val context = LocalContext.current
-    val keys = remember(tick, macros) { missingPermKeys(context, macros) }
+    val running by DeviceMonitorService.running.collectAsState()
+    val keys = remember(tick, macros, running) { missingPermKeys(context, macros.filter { it.enabled }) }
     if (keys.isEmpty()) return
     Box(Modifier.fillMaxWidth().glass(20, Palette.SkyBg).padding(16.dp)) {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text("権限チェック", fontWeight = FontWeight.Bold, fontSize = 17.sp, color = Palette.Sky)
-            MissingPermRows(macros, tick, compact = true)
+            MissingPermRows(macros.filter { it.enabled }, tick, compact = true, onStartMonitoring = onStartMonitoring)
         }
     }
 }
@@ -1024,32 +1208,35 @@ fun missingPermKeys(context: Context, macros: List<Macro>): Set<String> = missin
 // スナップショット版：システムへの問い合わせは含まない純粋な判定（v2.11.0）
 fun missingPermKeys(macros: List<Macro>, s: Engine.PermState): Set<String> {
     val keys = mutableSetOf<String>()
-    if (macros.any { m -> m.actions.any { it.type == ActionType.NOTIFICATION } } && !s.notif) keys += "notif"
+    if (macros.any { m -> m.actions.any { it.type.needsRunNotification } } && !s.notif) keys += "notif"
     if (macros.any { m -> m.actions.any { it.type == ActionType.SILENT || it.type == ActionType.SILENT_OFF || it.type == ActionType.DND_ON || it.type == ActionType.DND_OFF } } && !s.dnd) keys += "dnd"
     if (macros.any { m -> m.actions.any { it.type == ActionType.BRIGHTNESS_DOWN || it.type == ActionType.BRIGHTNESS_UP || it.type == ActionType.ROTATE_OFF || it.type == ActionType.ROTATE_ON || it.type == ActionType.SCREEN_KEEP } } && !s.write) keys += "write"
-    if (macros.any { it.trigger == TriggerType.TIME } && !s.exact) keys += "exact"
+    if (macros.any { it.trigger.isScheduled } && !s.exact) keys += "exact"
     if (macros.any { it.trigger == TriggerType.APP_LAUNCH } && !s.usage) keys += "usage"
     if (macros.any { it.trigger == TriggerType.APP_CLOSED } && !s.usage) keys += "usage"
     if ((macros.any { it.trigger == TriggerType.LOCATION || it.trigger == TriggerType.SUN_EVENT } || macros.any { m -> m.actions.any { it.type == ActionType.LOCATION_NOTIFY || it.type == ActionType.WEATHER_NOTIFY } }) && !s.location) keys += "location"
     if (macros.any { m -> m.actions.any { it.type == ActionType.CALENDAR_ADD } } && !s.calendar) keys += "calendar"
     if (macros.any { it.trigger == TriggerType.BLUETOOTH } && !s.bt) keys += "bt"
     if (macros.any { it.trigger == TriggerType.NOTIFICATION_POSTED } && !s.notiflisten) keys += "notiflisten"
+    if (macros.any { it.trigger.needsDeviceMonitor } && !s.monitoring) keys += "monitor"
     return keys
 }
 
 // 足りない許可だけを行で出す（行き先で何をするかの一言つき、B-3）
 @Composable
-fun MissingPermRows(macros: List<Macro>, tick: Int, compact: Boolean = false) {
+fun MissingPermRows(macros: List<Macro>, tick: Int, compact: Boolean = false, onStartMonitoring: () -> Unit = {}) {
     val context = LocalContext.current
-    val keys = remember(tick, macros) { missingPermKeys(context, macros) }
-    if ("notif" in keys) PermRow("通知", "「通知を出す」に必要", "開いた画面で「通知」をオンにしてね", compact = compact) {
+    val running by DeviceMonitorService.running.collectAsState()
+    val keys = remember(tick, macros, running) { missingPermKeys(context, macros.filter { it.enabled }) }
+    if ("monitor" in keys) PermRow("バックグラウンド監視", "充電・つながり・電池・アプリ開閉・場所を検出", "監視を開始すると端末に通知を出します", compact = compact, onClick = onStartMonitoring)
+    if ("notif" in keys) PermRow("通知", "実行結果や画面を開く案内に必要", "開いた画面で「通知」をオンにしてね", compact = compact) {
         val i = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply { putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName) }
         context.startActivity(i)
     }
     if ("dnd" in keys) PermRow("マナーモードの許可", "着信音の変更に必要", "開いた一覧で『きっかけ』を選んでオンにしてね", compact = compact) {
         context.startActivity(Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS))
     }
-    if ("write" in keys) PermRow("明るさ変更の許可", "画面の明るさ変更に必要", "開いた画面でスイッチをオンにしてね", compact = compact) {
+    if ("write" in keys) PermRow("システム設定の変更", "明るさ、回転、消灯時間の変更に必要", "開いた画面でスイッチをオンにしてね", compact = compact) {
         val i = Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS).apply { data = Uri.parse("package:" + context.packageName) }
         context.startActivity(i)
     }
@@ -1059,10 +1246,10 @@ fun MissingPermRows(macros: List<Macro>, tick: Int, compact: Boolean = false) {
             context.startActivity(i)
         }
     }
-    if ("usage" in keys) PermRow("使用状況へのアクセス", "「アプリを開いたら」きっかけに必要", "開いた一覧で『きっかけ』を選んで許可してね", compact = compact) {
+    if ("usage" in keys) PermRow("使用状況へのアクセス", "アプリの開閉を検出するために必要", "開いた一覧で『きっかけ』を選んで許可してね", compact = compact) {
         context.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
     }
-    if ("location" in keys) PermRow("位置情報", "「場所」「日の出・日の入り」に必要", "開いた画面で『権限』→『位置情報』を「常に許可」にしてね", compact = compact) {
+    if ("location" in keys) PermRow("位置情報", "場所・天気・日の出や日の入りに必要", "「正確な位置情報」を有効にしてください", compact = compact) {
         val i = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply { data = Uri.parse("package:" + context.packageName) }
         context.startActivity(i)
     }
@@ -1081,9 +1268,10 @@ fun MissingPermRows(macros: List<Macro>, tick: Int, compact: Boolean = false) {
 
 // 保存・追加の直後に出す許可案内（B-2）。そろったら完了を伝える
 @Composable
-fun PermGuideDialog(macro: Macro, tick: Int, onClose: () -> Unit, onBackToFeed: () -> Unit = {}) {
+fun PermGuideDialog(macro: Macro, tick: Int, onClose: () -> Unit, onBackToFeed: () -> Unit = {}, onStartMonitoring: () -> Unit = {}) {
     val context = LocalContext.current
-    val keys = remember(tick, macro) { missingPermKeys(context, listOf(macro)) }
+    val running by DeviceMonitorService.running.collectAsState()
+    val keys = remember(tick, macro, running) { missingPermKeys(context, listOf(macro)) }
     AlertDialog(
         onDismissRequest = onClose,
         title = { Text("あと1つだけ", color = Palette.Ink) },
@@ -1092,11 +1280,11 @@ fun PermGuideDialog(macro: Macro, tick: Int, onClose: () -> Unit, onBackToFeed: 
                 if (keys.isEmpty()) {
                     Text("全部そろったよ。これで「${macro.name}」が動きます。", color = Palette.Ink, fontSize = 15.sp, lineHeight = 24.sp)
                 } else {
-                    Text("「${macro.name}」を動かすには、この許可が要ります。今ここで済ませると、最初の実行が失敗しません。", color = Palette.Ink, fontSize = 15.sp, lineHeight = 24.sp)
+                    Text("「${macro.name}」を動かすために必要な設定です。", color = Palette.Ink, fontSize = 15.sp, lineHeight = 24.sp)
                     // 手続きより先に「戻る」導線を出す（C-3）：許可はあとからでもできる
                     PrimaryButton("まずフィードに戻る", modifier = Modifier.fillMaxWidth()) { onBackToFeed() }
                     Text("許可は、あとからマイセットの「権限チェック」でもできます。", color = Palette.InkSoft, fontSize = 13.sp, lineHeight = 21.sp)
-                    MissingPermRows(listOf(macro), tick)
+                    MissingPermRows(listOf(macro), tick, onStartMonitoring = onStartMonitoring)
                 }
             }
         },
@@ -1199,7 +1387,7 @@ fun MacroTile(macro: Macro, highlighted: Boolean, onToggle: () -> Unit, onTest: 
                 if (justAdded) {
                     // 追加直後だけ、その場で体感できる主ボタンを出す（C-4）
                     Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(999.dp)).background(solidBrush(Palette.Pink)).pressable { onTryNow() }.padding(vertical = 11.dp), contentAlignment = Alignment.Center) {
-                        Text("▶ 今すぐ試す", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                        Text("▶ 今すぐ試す", color = Palette.OnSolid, fontWeight = FontWeight.Bold, fontSize = 15.sp)
                     }
                 }
             }
@@ -1248,7 +1436,13 @@ fun AppPickerScreen(title: String, selected: String, onSelect: (String) -> Unit,
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun WizardScreen(step: Int, triggerName: String, param: String, actionNames: Set<String>, launchParam: String, constraintName: String, name: String, isEditing: Boolean, onTrigger: (String) -> Unit, onParam: (String) -> Unit, onToggleAction: (String) -> Unit, onLaunchParam: (String) -> Unit, notifParam: String, speakParam: String, onNotifParam: (String) -> Unit, onSpeakParam: (String) -> Unit, actionTexts: Map<String, String>, onActionText: (String, String) -> Unit, constraintParam: String, onConstraintParam: (String) -> Unit, onOpenPicker: (String) -> Unit, onConstraint: (String) -> Unit, onName: (String) -> Unit, onNext: () -> Unit, onBack: () -> Unit, onSave: () -> Unit, onDelete: (() -> Unit)? = null) {
+fun WizardScreen(
+    step: Int, triggerName: String, param: String, actions: List<ActionItem>, constraintName: String, name: String,
+    isEditing: Boolean, onTrigger: (String) -> Unit, onParam: (String) -> Unit, onActions: (List<ActionItem>) -> Unit,
+    constraintParam: String, onConstraintParam: (String) -> Unit, onOpenPicker: (String) -> Unit,
+    onConstraint: (String) -> Unit, onName: (String) -> Unit, onNext: () -> Unit, onBack: () -> Unit, onSave: () -> Unit,
+    onDelete: (() -> Unit)? = null
+) {
     val context = LocalContext.current
     val apps = rememberApps() ?: emptyList()
     val bondedDevices = remember(triggerName) {
@@ -1259,22 +1453,21 @@ fun WizardScreen(step: Int, triggerName: String, param: String, actionNames: Set
             } catch (e: Exception) { emptyList() }
         } else emptyList()
     }
-    var showAdvanced by remember { mutableStateOf(false) }
-    val saveBlocked = (triggerName == TriggerType.APP_LAUNCH.name && param.isBlank()) || (actionNames.contains(ActionType.LAUNCH_APP.name) && launchParam.isBlank()) ||
-        (triggerName == TriggerType.APP_CLOSED.name && param.isBlank()) ||
-        (triggerName == TriggerType.NOTIFICATION_POSTED.name && param.substringBefore("|").isBlank()) ||
-        (triggerName == TriggerType.LOCATION.name && param.split("@").getOrNull(1).isNullOrBlank()) ||
-        (triggerName == TriggerType.SUN_EVENT.name && param.split("@").getOrNull(1).isNullOrBlank())
+    var showAdvanced by rememberSaveable { mutableStateOf(false) }
+    val scroll = key(step) { rememberScrollState() }
+    val scope = rememberCoroutineScope()
+    val t = TriggerType.valueOf(triggerName)
+    val saveBlocked = configurationError(t, param, actions) != null
     Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             listOf("① きっかけ" to Palette.Pink, "② やること" to Palette.Orange, "③ 仕上げ" to Palette.Purple).forEachIndexed { idx, (label, color) ->
                 val active = idx + 1 == step
                 Box(Modifier.clip(RoundedCornerShape(999.dp)).background(if (active) solidBrush(color) else tintBrush(Palette.Line)).padding(horizontal = 12.dp, vertical = 8.dp)) {
-                    Text(label, color = if (active) Color.White else Palette.InkSoft, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    Text(label, color = if (active) Palette.OnSolid else Palette.InkSoft, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                 }
             }
         }
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        Column(Modifier.weight(1f).verticalScroll(scroll), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             when (step) {
                 1 -> {
                     Text("いつ動かす？", fontWeight = FontWeight.Bold, fontSize = 18.sp, color = Palette.Pink)
@@ -1292,27 +1485,43 @@ fun WizardScreen(step: Int, triggerName: String, param: String, actionNames: Set
                     }
                 }
                 2 -> {
-                    Text("何をする？（複数えらべる）", fontWeight = FontWeight.Bold, fontSize = 18.sp, color = Palette.Orange)
-                    ActionGroups.forEach { g ->
-                        if (g == "上級者向け") {
+                    Text("やることを上から順に実行", fontWeight = FontWeight.Bold, fontSize = 18.sp, color = Palette.Orange)
+                    actions.forEachIndexed { index, item ->
+                        key(index, item.type) {
+                            Column(Modifier.fillMaxWidth().glass(20, Palette.OrangeBg).padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text("${item.type.icon} ${item.type.label}", color = Palette.Orange, fontWeight = FontWeight.Bold)
+                                if (item.type.detail.isNotEmpty()) Text(item.type.detail, color = Palette.InkSoft, fontSize = 14.sp)
+                                ActionDetailEditor(item, apps, onParam = { value ->
+                                    onActions(actions.mapIndexed { i, action -> if (i == index) action.copy(param = value) else action })
+                                }, onOpenPicker = { onOpenPicker("action:$index") })
+                                FlowRow {
+                                    if (index > 0) TextButton(onClick = { onActions(actions.moved(index, index - 1)) }) { Text("上へ") }
+                                    if (index < actions.lastIndex) TextButton(onClick = { onActions(actions.moved(index, index + 1)) }) { Text("下へ") }
+                                    TextButton(onClick = { onActions(actions.filterIndexed { i, _ -> i != index }) }) { Text("外す") }
+                                }
+                            }
+                        }
+                    }
+                    Text("やることを追加", fontWeight = FontWeight.Bold, color = Palette.Ink)
+                    ActionGroups.forEach { group ->
+                        if (group == "上級者向け") {
                             Box(Modifier.fillMaxWidth().pressable { showAdvanced = !showAdvanced }.glass(20, Palette.GlassCard).padding(16.dp)) {
                                 Text(if (showAdvanced) "上級者向け（閉じる）" else "上級者向け（タップで開く）", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = Palette.Purple)
                             }
                             if (!showAdvanced) return@forEach
-                            Text("文の中に {date} {time} {weekday} {battery} と書くと、実行した時の日時や電池に置き換わるよ", color = Palette.InkSoft, fontSize = 13.sp)
+                            Text("文の中の {date} {time} {weekday} {battery} は実行時の値に置き換わります。", color = Palette.InkSoft, fontSize = 13.sp)
                         } else {
-                            Text(g, fontWeight = FontWeight.Bold, fontSize = 14.sp, color = Palette.InkSoft)
+                            Text(group, fontWeight = FontWeight.Bold, fontSize = 14.sp, color = Palette.InkSoft)
                         }
-                        ActionType.values().filter { it.group == g }.forEach { a ->
-                            val selected = actionNames.contains(a.name)
-                            Box(Modifier.fillMaxWidth().pressable { onToggleAction(a.name) }.glass(20, if (selected) Palette.OrangeBg else Palette.GlassCard).padding(16.dp)) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Column(Modifier.weight(1f)) { Text("${a.icon} ${a.label}", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = if (selected) Palette.Orange else Palette.Ink); if (a.detail.isNotEmpty()) Text(a.detail, color = Palette.InkSoft, fontSize = 15.sp, lineHeight = 24.sp) }
-                                    if (selected) Text("✓", color = Palette.Orange, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                        ActionType.entries.filter { it.group == group }.forEach { action ->
+                            Box(Modifier.fillMaxWidth().pressable {
+                                onActions(actions + ActionItem(action))
+                                scope.launch { scroll.animateScrollTo(0) }
+                            }.glass(20, Palette.GlassCard).padding(16.dp)) {
+                                Column {
+                                    Text("＋ ${action.icon} ${action.label}", fontWeight = FontWeight.Bold, color = Palette.Ink, fontSize = 15.sp)
+                                    if (action.detail.isNotEmpty()) Text(action.detail, color = Palette.InkSoft, fontSize = 14.sp)
                                 }
-                            }
-                            if (selected) {
-                                ActionDetailEditor(a, apps, launchParam, notifParam, speakParam, actionTexts, onNotifParam, onSpeakParam, onActionText, onOpenPicker)
                             }
                         }
                     }
@@ -1324,7 +1533,7 @@ fun WizardScreen(step: Int, triggerName: String, param: String, actionNames: Set
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         ConstraintType.values().forEach { c ->
                             val selected = constraintName == c.name
-                            Box(Modifier.clip(RoundedCornerShape(999.dp)).background(if (selected) solidBrush(Palette.Purple) else tintBrush(Palette.Line)).clickable { onConstraint(c.name) }.padding(horizontal = 16.dp, vertical = 8.dp)) { Text(c.label, color = if (selected) Color.White else Palette.Ink, fontWeight = FontWeight.Bold, fontSize = 13.sp, maxLines = 1) }
+                            Box(Modifier.clip(RoundedCornerShape(999.dp)).background(if (selected) solidBrush(Palette.Purple) else tintBrush(Palette.Line)).clickable { onConstraint(c.name) }.padding(horizontal = 16.dp, vertical = 8.dp)) { Text(c.label, color = if (selected) Palette.OnSolid else Palette.Ink, fontWeight = FontWeight.Bold, fontSize = 13.sp, maxLines = 1) }
                         }
                     }
                     Text("平日だけ＝月〜金／夜だけ＝21時〜朝6時", color = Palette.InkSoft, fontSize = 13.sp)
@@ -1333,12 +1542,10 @@ fun WizardScreen(step: Int, triggerName: String, param: String, actionNames: Set
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             listOf("50", "80", "100").forEach { v ->
                                 val sel = (constraintParam.ifBlank { "50" }) == v
-                                Box(Modifier.clip(RoundedCornerShape(999.dp)).background(if (sel) solidBrush(Palette.Purple) else tintBrush(Palette.Line)).clickable { onConstraintParam(v) }.padding(horizontal = 14.dp, vertical = 8.dp)) { Text("${v}%", color = if (sel) Color.White else Palette.Ink, fontWeight = FontWeight.Bold, fontSize = 13.sp) }
+                                Box(Modifier.clip(RoundedCornerShape(999.dp)).background(if (sel) solidBrush(Palette.Purple) else tintBrush(Palette.Line)).clickable { onConstraintParam(v) }.padding(horizontal = 14.dp, vertical = 8.dp)) { Text("${v}%", color = if (sel) Palette.OnSolid else Palette.Ink, fontWeight = FontWeight.Bold, fontSize = 13.sp) }
                             }
                         }
                     }
-                    val t = TriggerType.valueOf(triggerName)
-                    val items = ActionType.values().filter { actionNames.contains(it.name) }.map { at -> ActionItem(at, if (at == ActionType.LAUNCH_APP) launchParam else "") }
                     Box(Modifier.fillMaxWidth().glass(20, Palette.GlassCard).padding(16.dp)) {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text("できあがり", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = Palette.InkSoft)
@@ -1354,7 +1561,7 @@ fun WizardScreen(step: Int, triggerName: String, param: String, actionNames: Set
                                 }
                                 Box(Modifier.clip(RoundedCornerShape(999.dp)).background(tintBrush(Palette.PinkBg)).padding(horizontal = 12.dp, vertical = 4.dp)) { Text(trigLabel, color = Palette.Pink, fontSize = 13.sp, fontWeight = FontWeight.Bold) }
                                 Text("→", color = Palette.InkSoft)
-                                items.forEach { item ->
+                                actions.forEach { item ->
                                     val actLabel = "${item.type.icon} " + (if (item.type == ActionType.LAUNCH_APP && item.param.isNotBlank()) "${item.type.label}（${apps.firstOrNull { it.pkg == item.param }?.label ?: item.param.substringAfterLast('.')}）" else item.type.label)
                                     Box(Modifier.clip(RoundedCornerShape(999.dp)).background(tintBrush(Palette.OrangeBg)).padding(horizontal = 12.dp, vertical = 4.dp)) { Text(actLabel, color = Palette.Orange, fontSize = 13.sp, fontWeight = FontWeight.Bold) }
                                 }
@@ -1364,7 +1571,7 @@ fun WizardScreen(step: Int, triggerName: String, param: String, actionNames: Set
                             }
                         }
                     }
-                    if (saveBlocked) Text("設定が終わっていないので、まだ保存できません。もどって決めてね。", color = Palette.Orange, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                    configurationError(t, param, actions)?.let { Text(it, color = Palette.Orange, fontSize = 15.sp, fontWeight = FontWeight.Bold) }
                     if (isEditing && onDelete != null) {
                         // 削除はタイルから外し、編集の中に畳んだ（危険な操作を主操作と並べない。v2.13.0）
                         Text("この自動化を削除する", color = Palette.InkSoft, fontWeight = FontWeight.Bold, fontSize = 14.sp, modifier = Modifier.clickable { onDelete() }.padding(vertical = 4.dp))
@@ -1457,7 +1664,7 @@ private fun TriggerDetailEditor(
                 }
                 OutlinedTextField(value = placeName, onValueChange = { onParam("$mode@$llPart@$it") }, label = { Text("場所の名前（例：家）") }, modifier = Modifier.fillMaxWidth(), singleLine = true, shape = RoundedCornerShape(24.dp), colors = OutlinedTextFieldDefaults.colors(focusedContainerColor = Palette.InputFace, unfocusedContainerColor = Palette.InputFace, focusedBorderColor = Palette.Pink, unfocusedBorderColor = Palette.Line, focusedLabelColor = Palette.Pink, unfocusedLabelColor = Palette.InkSoft, focusedTextColor = Palette.Ink, unfocusedTextColor = Palette.Ink))
                 if (llPart.isBlank()) Text("場所が決まらないと動きません", color = Palette.Orange, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                Text("少し遅れて動きます（半径200m）", color = Palette.InkSoft, fontSize = 13.sp)
+                Text("バックグラウンド監視で検出します（半径200m）", color = Palette.InkSoft, fontSize = 13.sp)
             }
             TriggerType.BATTERY_LOW -> {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1465,7 +1672,7 @@ private fun TriggerDetailEditor(
                         Box(Modifier.clip(RoundedCornerShape(999.dp)).background(if (param == v) solidBrush(Palette.Pink) else tintBrush(Palette.Line)).clickable { onParam(v) }.padding(horizontal = 16.dp, vertical = 8.dp)) { Text(v, color = if (param == v) Color.White else Palette.Ink, fontWeight = FontWeight.Bold) }
                     }
                 }
-                Text("少し遅れて動きます", color = Palette.InkSoft, fontSize = 13.sp)
+                Text("バックグラウンド監視が必要です", color = Palette.InkSoft, fontSize = 13.sp)
             }
             TriggerType.BATTERY_RISES -> {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1473,10 +1680,10 @@ private fun TriggerDetailEditor(
                         Box(Modifier.clip(RoundedCornerShape(999.dp)).background(if (param == v) solidBrush(Palette.Pink) else tintBrush(Palette.Line)).clickable { onParam(v) }.padding(horizontal = 16.dp, vertical = 8.dp)) { Text(v, color = if (param == v) Color.White else Palette.Ink, fontWeight = FontWeight.Bold) }
                     }
                 }
-                Text("少し遅れて動きます", color = Palette.InkSoft, fontSize = 13.sp)
+                Text("バックグラウンド監視が必要です", color = Palette.InkSoft, fontSize = 13.sp)
             }
             TriggerType.WIFI_CONNECTED -> {
-                Text("少し遅れて動きます", color = Palette.InkSoft, fontSize = 13.sp)
+                Text("バックグラウンド監視が必要です", color = Palette.InkSoft, fontSize = 13.sp)
             }
             TriggerType.BLUETOOTH -> {
                 Text("つながったら動かす機器（選ばなければ全部）", color = Palette.Ink, fontWeight = FontWeight.Bold, fontSize = 15.sp)
@@ -1493,7 +1700,7 @@ private fun TriggerDetailEditor(
                 Box(Modifier.fillMaxWidth().pressable { onOpenPicker("trigger") }.glass(20, Palette.GlassCard).padding(16.dp)) {
                     Text(if (selLabel != null) "対象のアプリ：$selLabel（タップで変更）" else "アプリを選ぶ（必須）", fontWeight = FontWeight.Bold, color = Palette.Pink, fontSize = 15.sp)
                 }
-                Text("少し遅れて動きます", color = Palette.InkSoft, fontSize = 13.sp)
+                Text("バックグラウンド監視が必要です", color = Palette.InkSoft, fontSize = 13.sp)
             }
             TriggerType.NOTIFICATION_POSTED -> {
                 val npkg = param.substringBefore("|")
@@ -1517,25 +1724,15 @@ private fun TriggerDetailEditor(
 }
 
 @Composable
-private fun ActionDetailEditor(
-    action: ActionType,
-    apps: List<AppEntry>,
-    launchParam: String,
-    notifParam: String,
-    speakParam: String,
-    actionTexts: Map<String, String>,
-    onNotifParam: (String) -> Unit,
-    onSpeakParam: (String) -> Unit,
-    onActionText: (String, String) -> Unit,
-    onOpenPicker: (String) -> Unit
-) {
+private fun ActionDetailEditor(item: ActionItem, apps: List<AppEntry>, onParam: (String) -> Unit, onOpenPicker: () -> Unit) {
+    val action = item.type
     Column(Modifier.fillMaxWidth().padding(start = 8.dp, end = 4.dp, bottom = 4.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         when (action) {
-            ActionType.NOTIFICATION -> OutlinedTextField(value = notifParam, onValueChange = onNotifParam, label = { Text("通知の文（空なら「実行しました」）") }, modifier = Modifier.fillMaxWidth(), singleLine = true, shape = RoundedCornerShape(24.dp), colors = OutlinedTextFieldDefaults.colors(focusedContainerColor = Palette.InputFace, unfocusedContainerColor = Palette.InputFace, focusedBorderColor = Palette.Orange, unfocusedBorderColor = Palette.Line, focusedLabelColor = Palette.InkSoft, unfocusedLabelColor = Palette.InkSoft, focusedTextColor = Palette.Ink, unfocusedTextColor = Palette.Ink))
-            ActionType.SPEAK -> OutlinedTextField(value = speakParam, onValueChange = onSpeakParam, label = { Text("読み上げる文（空なら「実行しました」）") }, modifier = Modifier.fillMaxWidth(), singleLine = true, shape = RoundedCornerShape(24.dp), colors = OutlinedTextFieldDefaults.colors(focusedContainerColor = Palette.InputFace, unfocusedContainerColor = Palette.InputFace, focusedBorderColor = Palette.Orange, unfocusedBorderColor = Palette.Line, focusedLabelColor = Palette.InkSoft, unfocusedLabelColor = Palette.InkSoft, focusedTextColor = Palette.Ink, unfocusedTextColor = Palette.Ink))
+            ActionType.NOTIFICATION -> OutlinedTextField(value = item.param, onValueChange = onParam, label = { Text("通知の文（空なら「実行しました」）") }, modifier = Modifier.fillMaxWidth(), singleLine = true, shape = RoundedCornerShape(24.dp), colors = OutlinedTextFieldDefaults.colors(focusedContainerColor = Palette.InputFace, unfocusedContainerColor = Palette.InputFace, focusedBorderColor = Palette.Orange, unfocusedBorderColor = Palette.Line, focusedLabelColor = Palette.InkSoft, unfocusedLabelColor = Palette.InkSoft, focusedTextColor = Palette.Ink, unfocusedTextColor = Palette.Ink))
+            ActionType.SPEAK -> OutlinedTextField(value = item.param, onValueChange = onParam, label = { Text("読み上げる文（空なら「実行しました」）") }, modifier = Modifier.fillMaxWidth(), singleLine = true, shape = RoundedCornerShape(24.dp), colors = OutlinedTextFieldDefaults.colors(focusedContainerColor = Palette.InputFace, unfocusedContainerColor = Palette.InputFace, focusedBorderColor = Palette.Orange, unfocusedBorderColor = Palette.Line, focusedLabelColor = Palette.InkSoft, unfocusedLabelColor = Palette.InkSoft, focusedTextColor = Palette.Ink, unfocusedTextColor = Palette.Ink))
             ActionType.LAUNCH_APP -> {
-                val selLabel = apps.firstOrNull { it.pkg == launchParam }?.label
-                Box(Modifier.fillMaxWidth().pressable { onOpenPicker("action") }.glass(20, Palette.GlassCard).padding(16.dp)) {
+                val selLabel = apps.firstOrNull { it.pkg == item.param }?.label
+                Box(Modifier.fillMaxWidth().pressable { onOpenPicker() }.glass(20, Palette.GlassCard).padding(16.dp)) {
                     Text(if (selLabel != null) "起動するアプリ：$selLabel（タップで変更）" else "起動するアプリを選ぶ（必須）", fontWeight = FontWeight.Bold, color = Palette.Orange, fontSize = 15.sp)
                 }
             }
@@ -1543,8 +1740,8 @@ private fun ActionDetailEditor(
                 Text("壁紙の色", color = Palette.Ink, fontWeight = FontWeight.Bold, fontSize = 15.sp)
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf("黒", "白", "ピンク", "水色", "紫", "オレンジ").forEach { v ->
-                        val sel = (actionTexts[action.name] ?: "黒") == v
-                        Box(Modifier.clip(RoundedCornerShape(999.dp)).background(if (sel) solidBrush(Palette.Orange) else tintBrush(Palette.Line)).clickable { onActionText(action.name, v) }.padding(horizontal = 14.dp, vertical = 8.dp)) { Text(v, color = if (sel) Color.White else Palette.Ink, fontWeight = FontWeight.Bold, fontSize = 13.sp) }
+                        val sel = item.param.ifBlank { "黒" } == v
+                        Box(Modifier.clip(RoundedCornerShape(999.dp)).background(if (sel) solidBrush(Palette.Orange) else tintBrush(Palette.Line)).clickable { onParam(v) }.padding(horizontal = 14.dp, vertical = 8.dp)) { Text(v, color = if (sel) Palette.OnSolid else Palette.Ink, fontWeight = FontWeight.Bold, fontSize = 13.sp) }
                     }
                 }
             }
@@ -1552,8 +1749,8 @@ private fun ActionDetailEditor(
                 Text("繰り返す回数", color = Palette.Ink, fontWeight = FontWeight.Bold, fontSize = 15.sp)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf("2回", "3回", "5回").forEach { v ->
-                        val sel = (actionTexts[action.name] ?: "2回") == v
-                        Box(Modifier.clip(RoundedCornerShape(999.dp)).background(if (sel) solidBrush(Palette.Orange) else tintBrush(Palette.Line)).clickable { onActionText(action.name, v) }.padding(horizontal = 14.dp, vertical = 8.dp)) { Text(v, color = if (sel) Color.White else Palette.Ink, fontWeight = FontWeight.Bold, fontSize = 13.sp) }
+                        val sel = item.param.ifBlank { "2回" } == v
+                        Box(Modifier.clip(RoundedCornerShape(999.dp)).background(if (sel) solidBrush(Palette.Orange) else tintBrush(Palette.Line)).clickable { onParam(v) }.padding(horizontal = 14.dp, vertical = 8.dp)) { Text(v, color = if (sel) Palette.OnSolid else Palette.Ink, fontWeight = FontWeight.Bold, fontSize = 13.sp) }
                     }
                 }
             }
@@ -1561,8 +1758,8 @@ private fun ActionDetailEditor(
                 Text("待つ長さ", color = Palette.Ink, fontWeight = FontWeight.Bold, fontSize = 15.sp)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf("10秒", "30秒", "1分", "5分").forEach { v ->
-                        val sel = (actionTexts[action.name] ?: "30秒") == v
-                        Box(Modifier.clip(RoundedCornerShape(999.dp)).background(if (sel) solidBrush(Palette.Orange) else tintBrush(Palette.Line)).clickable { onActionText(action.name, v) }.padding(horizontal = 14.dp, vertical = 8.dp)) { Text(v, color = if (sel) Color.White else Palette.Ink, fontWeight = FontWeight.Bold, fontSize = 13.sp) }
+                        val sel = item.param.ifBlank { "30秒" } == v
+                        Box(Modifier.clip(RoundedCornerShape(999.dp)).background(if (sel) solidBrush(Palette.Orange) else tintBrush(Palette.Line)).clickable { onParam(v) }.padding(horizontal = 14.dp, vertical = 8.dp)) { Text(v, color = if (sel) Palette.OnSolid else Palette.Ink, fontWeight = FontWeight.Bold, fontSize = 13.sp) }
                     }
                 }
             }
@@ -1584,7 +1781,7 @@ private fun ActionDetailEditor(
                     else -> null
                 }
                 if (fieldLabel != null) {
-                    OutlinedTextField(value = actionTexts[action.name] ?: "", onValueChange = { onActionText(action.name, it) }, label = { Text(fieldLabel) }, modifier = Modifier.fillMaxWidth(), singleLine = true, shape = RoundedCornerShape(24.dp), colors = OutlinedTextFieldDefaults.colors(focusedContainerColor = Palette.InputFace, unfocusedContainerColor = Palette.InputFace, focusedBorderColor = Palette.Orange, unfocusedBorderColor = Palette.Line, focusedLabelColor = Palette.Orange, unfocusedLabelColor = Palette.InkSoft, focusedTextColor = Palette.Ink, unfocusedTextColor = Palette.Ink))
+                    OutlinedTextField(value = item.param, onValueChange = onParam, label = { Text(fieldLabel) }, modifier = Modifier.fillMaxWidth(), singleLine = true, shape = RoundedCornerShape(24.dp), colors = OutlinedTextFieldDefaults.colors(focusedContainerColor = Palette.InputFace, unfocusedContainerColor = Palette.InputFace, focusedBorderColor = Palette.Orange, unfocusedBorderColor = Palette.Line, focusedLabelColor = Palette.Orange, unfocusedLabelColor = Palette.InkSoft, focusedTextColor = Palette.Ink, unfocusedTextColor = Palette.Ink))
                 }
             }
         }

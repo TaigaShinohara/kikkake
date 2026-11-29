@@ -25,6 +25,7 @@ fun KikkakeTestTheme(content: @Composable () -> Unit) {
 // 検証用の初期データ。オンボーディング済み＋見本マクロ2件などを仕込む
 fun seedTestData(context: Context, onboardingDone: Boolean, withMacros: Boolean, dayFeed: Boolean = false) {
     context.getSharedPreferences("state", Context.MODE_PRIVATE).edit().clear().commit()
+    context.getSharedPreferences("preferences", Context.MODE_PRIVATE).edit().clear().commit()
     context.getSharedPreferences("macros", Context.MODE_PRIVATE).edit().clear().commit()
     if (onboardingDone) StateStore(context).onboardingDone = true
     if (dayFeed) StateStore(context).dayFeedEnabled = true
@@ -51,21 +52,13 @@ fun WizardStepForTest(step: Int, triggerName: String, param: String, constraintN
         step = step,
         triggerName = triggerName,
         param = param,
-        actionNames = setOf(ActionType.NOTIFICATION.name),
-        launchParam = "",
+        actions = listOf(ActionItem(ActionType.NOTIFICATION, "お知らせ")),
         constraintName = constraintName,
         name = "テスト用",
         isEditing = false,
         onTrigger = {},
         onParam = {},
-        onToggleAction = {},
-        onLaunchParam = {},
-        notifParam = "お知らせ",
-        speakParam = "",
-        onNotifParam = {},
-        onSpeakParam = {},
-        actionTexts = emptyMap(),
-        onActionText = { _, _ -> },
+        onActions = {},
         constraintParam = "80",
         onConstraintParam = {},
         onOpenPicker = {},
