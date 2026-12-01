@@ -18,6 +18,8 @@ import android.media.AudioManager
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
+import android.net.NetworkRequest
+import android.net.wifi.WifiInfo
 import android.os.BatteryManager
 import android.os.Build
 import android.os.Handler
@@ -51,8 +53,8 @@ class DeviceMonitorService : Service() {
     private var previousPower: Boolean? = null
     private var previousHeadset: Boolean? = null
     private var previousBattery: Int? = null
-    private var previousWifi: Boolean? = null
-    private var defaultNetwork: Network? = null
+    private val wifiNames = mutableMapOf<Network, String?>()
+    private var acceptWifi = false
     private var usageThread: HandlerThread? = null
     private var usageHandler: Handler? = null
 
@@ -77,15 +79,18 @@ class DeviceMonitorService : Service() {
     }
 
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            noteWifi(network, null)
+        }
+
         override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
-            defaultNetwork = network
-            onWifi(capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI))
+            if (!capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) return
+            val info = if (Build.VERSION.SDK_INT >= 31) capabilities.transportInfo as? WifiInfo else null
+            noteWifi(network, cleanSsid(info?.ssid))
         }
 
         override fun onLost(network: Network) {
-            if (defaultNetwork != network) return
-            defaultNetwork = null
-            onWifi(false)
+            wifiNames.remove(network)
         }
     }
 
@@ -157,7 +162,7 @@ class DeviceMonitorService : Service() {
     private fun startLocationUpdates() {
         for (provider in locations.getProviders(true)) {
             if (provider == LocationManager.PASSIVE_PROVIDER) continue
-            if (runCatching { locations.requestLocationUpdates(provider, 5_000, 15f, locationListener, mainLooper) }.isSuccess) {
+            if (runCatching { locations.requestLocationUpdates(provider, 15 * 60_000L, 100f, locationListener, mainLooper) }.isSuccess) {
                 locationRegistered = true
             }
         }
@@ -175,9 +180,12 @@ class DeviceMonitorService : Service() {
         manager.createNotificationChannel(NotificationChannel(CHANNEL, "端末の変化を監視", NotificationManager.IMPORTANCE_LOW))
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
         val stop = PendingIntent.getService(this, 0, Intent(this, DeviceMonitorService::class.java).setAction(STOP), PendingIntent.FLAG_IMMUTABLE)
+        val wantsPlace = MacroStore(this).load().any { it.enabled && it.trigger == TriggerType.LOCATION }
+        val blind = wantsPlace && Build.VERSION.SDK_INT >= 29 && !hasBackgroundLocation()
         val notification = NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(android.R.drawable.ic_dialog_info)
-            .setContentTitle("きっかけが端末の変化を監視しています")
+            .setContentTitle(if (blind) "位置情報は見ていません" else "きっかけが端末の変化を監視しています")
+            .setContentText(if (blind) "場所の自動化には「常に許可」が必要です" else null)
             .setContentIntent(open)
             .setOngoing(true)
             .addAction(0, "監視を停止", stop)
@@ -207,17 +215,33 @@ class DeviceMonitorService : Service() {
         }
         previousPower = Engine.isCharging(this)
         ContextCompat.registerReceiver(this, signals, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
-        previousWifi = Engine.isWifiConnected(this)
-        connectivity.registerDefaultNetworkCallback(networkCallback, handler)
+        acceptWifi = false
+        wifiNames.clear()
+        connectivity.registerNetworkCallback(
+            NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI).build(),
+            networkCallback,
+            handler
+        )
+        handler.post { acceptWifi = true }
         registered = true
         // 今の状態だけ覚えて、開始直後には発火させない。このあとの変化は受信で即時に動く
         Engine.checkStateEdges(this)
     }
 
-    private fun onWifi(connected: Boolean) {
-        val previous = previousWifi
-        previousWifi = connected
-        if (previous == false && connected) Engine.enqueueTriggered(this, TriggerType.WIFI_CONNECTED)
+    private fun cleanSsid(raw: String?): String? {
+        val name = raw?.trim()?.trim('"') ?: return null
+        if (name.isEmpty() || name.equals("<unknown ssid>", ignoreCase = true)) return null
+        return name
+    }
+
+    // 既定の回線がモバイルでも、Wi-Fiにつながっていれば見る。名前が空の自動化は、どのWi-Fiでも動く
+    private fun noteWifi(network: Network, reported: String?) {
+        val isNew = network !in wifiNames
+        val before = wifiNames[network]
+        wifiNames[network] = reported ?: before
+        if (!acceptWifi) return
+        if (isNew) Engine.enqueueWifi(this, wifiNames[network], includeUnfiltered = true)
+        else if (reported != null && reported != before) Engine.enqueueWifi(this, reported, includeUnfiltered = false)
     }
 
     private fun onPower(power: Boolean) {

@@ -89,6 +89,15 @@ class ScreenFlowTest {
     }
 
     @Test
+    fun trialUnknownDoesNotInstallNightMode() {
+        setApp(onboardingDone = false, withMacros = false)
+        rule.onNodeWithText("まだわからない", substring = true).performClick()
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        org.junit.Assert.assertTrue(MacroStore(ctx).load().none { it.name == "夜の静かモード" })
+        org.junit.Assert.assertTrue(StateStore(ctx).trialDone)
+    }
+
+    @Test
     fun myset_showsTilesWithActions() {
         setApp(onboardingDone = true, withMacros = true)
         // v2.6.0：起動直後はフィード（ホーム）。フロートボタンからマイセットへ

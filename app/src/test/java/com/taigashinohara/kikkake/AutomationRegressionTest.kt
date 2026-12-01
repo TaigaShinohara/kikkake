@@ -187,20 +187,31 @@ class AutomationRegressionTest {
     }
 
     @Test
-    fun resumeAlarmHandsTheRestToTheWorker() {
-        if (!WorkManager.isInitialized()) WorkManager.initialize(app, Configuration.Builder().build())
+    fun resumeAlarmRunsTheRestImmediately() {
         val macro = Macro(22, "続き", TriggerType.TIME, "13:00", listOf(
             ActionItem(ActionType.WAIT, "20分"),
             ActionItem(ActionType.NOTIFICATION, "起きたよ")
         ), enabled = true)
         store.save(listOf(macro))
-        val before = workCount()
-        AlarmReceiver().onReceive(app, Intent(app, AlarmReceiver::class.java)
+        AlarmReceiver.handle(app, Intent(app, AlarmReceiver::class.java)
             .putExtra(Engine.EXTRA_MACRO_ID, macro.id)
             .putExtra(Engine.EXTRA_RESUME, true)
             .putExtra(Engine.EXTRA_RESUME_INDEX, 1)
             .putExtra("identity", macro.executionIdentity()))
-        assertTrue(workCount() > before)
+        val text = shadowOf(app.getSystemService(NotificationManager::class.java)).allNotifications
+            .mapNotNull { it.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString() }
+        assertTrue(text.any { it.contains("起きたよ") })
+    }
+
+    @Test
+    fun corruptMacroIsSkippedAndTheRestLoads() {
+        val raw = """[{"id":1,"name":"残る","trigger":"TIME","param":"07:00","actions":[{"type":"NOTIFICATION","param":"おはよう"}]},{"id":2,"name":"壊れている","trigger":"NO_SUCH"}]"""
+        app.getSharedPreferences("macros", Context.MODE_PRIVATE).edit().putString("list", raw).commit()
+        val loaded = store.load()
+        assertEquals(listOf("残る"), loaded.map { it.name })
+        assertTrue(StateStore(app).recentRuns().any { it.detail.contains("読み飛ばし") })
+        app.getSharedPreferences("macros", Context.MODE_PRIVATE).edit().putString("list", "{").commit()
+        assertTrue(MacroStore(app).load().isEmpty())
     }
 
     private fun workCount(): Int = Executors.newSingleThreadExecutor().submit<List<WorkInfo>> {

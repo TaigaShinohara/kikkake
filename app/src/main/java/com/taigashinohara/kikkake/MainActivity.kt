@@ -247,7 +247,6 @@ fun loadInstalledApps(context: Context): List<AppEntry> {
             .distinct()
             .map { pkg -> AppEntry(pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString(), pkg) }
             .sortedBy { it.label }
-            .take(200)
     } catch (e: Exception) { emptyList() }
 }
 
@@ -624,11 +623,18 @@ fun KikkakeApp() {
         if (macros.any { it.name == t.macroName }) {
             Toast.makeText(context, "「${t.macroName}」はもうあるよ", Toast.LENGTH_SHORT).show()
         } else {
-            val m = Macro(id = System.currentTimeMillis() + t.title.hashCode(), name = t.macroName, trigger = t.trigger, triggerParam = t.param, actions = t.actions, constraintType = t.constraintType, enabled = true)
+            val holdOff = (t.macroName == "帰宅モード" && t.trigger == TriggerType.WIFI_CONNECTED && t.param.isBlank()) ||
+                (t.macroName == "車の地図" && t.trigger == TriggerType.BLUETOOTH && t.param.isBlank())
+            val m = Macro(id = System.currentTimeMillis() + t.title.hashCode(), name = t.macroName, trigger = t.trigger, triggerParam = t.param, actions = t.actions, constraintType = t.constraintType, enabled = !holdOff)
+            val message = when (t.macroName) {
+                "帰宅モード" -> if (holdOff) "オフで追加したよ。家のWi-Fi名を入れてからオンにしてね" else "追加したよ！「${t.macroName}」"
+                "車の地図" -> if (holdOff) "オフで追加したよ。車の機器を選んでからオンにしてね" else "追加したよ！「${t.macroName}」"
+                else -> "追加したよ！「${t.macroName}」"
+            }
             if (m.actions.any { it.type.needsActivationConfirmation }) {
                 confirmTemplate = m
             } else {
-                addMacro(m, "追加したよ！「${t.macroName}」")
+                addMacro(m, message)
                 screen = "home"
             }
         }
@@ -676,13 +682,20 @@ fun KikkakeApp() {
             showTrial = !trialDone,
             onTrialPick = { key ->
                 stateStore.trialDone = true; trialDone = true
-                val t = if (key == "battery") Templates[4] else Templates[2]
-                if (macros.any { it.name == t.macroName }) {
-                    screen = "home"
+                if (key == "unknown") {
+                    scope.launch { snackbarHost.showSnackbar("まだ置いていないよ。下の一覧から選んでね") }
                 } else {
-                    val m = Macro(id = System.currentTimeMillis() + t.title.hashCode(), name = t.macroName, trigger = t.trigger, triggerParam = t.param, actions = t.actions, constraintType = t.constraintType, enabled = true)
-                    addMacro(m, "置いたよ！「${t.macroName}」")
-                    screen = "home"
+                    val wanted = if (key == "battery") "電池節約" else "夜の静かモード"
+                    val t = Templates.firstOrNull { it.macroName == wanted }
+                    if (t == null) {
+                        // 名前で見つからないときは何も置かない
+                    } else if (macros.any { it.name == t.macroName }) {
+                        screen = "home"
+                    } else {
+                        val m = Macro(id = System.currentTimeMillis() + t.title.hashCode(), name = t.macroName, trigger = t.trigger, triggerParam = t.param, actions = t.actions, constraintType = t.constraintType, enabled = true)
+                        addMacro(m, "置いたよ！「${t.macroName}」")
+                        screen = "home"
+                    }
                 }
             },
             onTrialSkip = { stateStore.trialDone = true; trialDone = true },
@@ -1238,6 +1251,8 @@ fun missingPermKeys(macros: List<Macro>, s: Engine.PermState): Set<String> {
     if ((macros.any { it.trigger == TriggerType.LOCATION || it.trigger == TriggerType.SUN_EVENT } || macros.any { m -> m.actions.any { it.type == ActionType.LOCATION_NOTIFY || it.type == ActionType.WEATHER_NOTIFY } }) && !s.location) keys += "location"
     if (macros.any { m -> m.actions.any { it.type == ActionType.CALENDAR_ADD } } && !s.calendar) keys += "calendar"
     if (macros.any { it.trigger == TriggerType.BLUETOOTH } && !s.bt) keys += "bt"
+    if (macros.any { it.trigger == TriggerType.LOCATION } && !s.locationAlways) keys += "location_always"
+    if (macros.any { it.trigger == TriggerType.WIFI_CONNECTED && it.triggerParam.isNotBlank() } && !s.location && "location" !in keys) keys += "wifi"
     if (macros.any { it.trigger == TriggerType.NOTIFICATION_POSTED } && !s.notiflisten) keys += "notiflisten"
     if (macros.any { it.trigger.needsDeviceMonitor } && !s.monitoring) keys += "monitor"
     return keys
@@ -1271,6 +1286,14 @@ fun MissingPermRows(macros: List<Macro>, tick: Int, compact: Boolean = false, on
         context.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
     }
     if ("location" in keys) PermRow("位置情報", "場所・天気・日の出や日の入りに必要", "「正確な位置情報」を有効にしてください", compact = compact) {
+        val i = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply { data = Uri.parse("package:" + context.packageName) }
+        context.startActivity(i)
+    }
+    if ("location_always" in keys) PermRow("位置情報を常に許可", "アプリを閉じたあとも「家に着いたら」を見るために必要", "開いた画面で「権限」→「位置情報」→「常に許可」を選んでね", compact = compact) {
+        val i = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply { data = Uri.parse("package:" + context.packageName) }
+        context.startActivity(i)
+    }
+    if ("wifi" in keys) PermRow("位置情報", "家のWi-Fi名を見分けるために必要", "「正確な位置情報」を有効にしてください", compact = compact) {
         val i = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply { data = Uri.parse("package:" + context.packageName) }
         context.startActivity(i)
     }
@@ -1422,13 +1445,14 @@ fun AppPickerScreen(title: String, selected: String, onSelect: (String) -> Unit,
     val appsState = rememberApps()
     val apps = appsState ?: emptyList()
     var query by remember { mutableStateOf("") }
-    val shown = if (query.isBlank()) apps else apps.filter { it.label.contains(query, ignoreCase = true) }
+    val shown = Logic.visibleApps(apps, query)
     Column(Modifier.fillMaxSize().statusBarsPadding().padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("← もどる", color = Palette.Sky, fontWeight = FontWeight.Bold, modifier = Modifier.clickable { onBack() }.padding(8.dp))
         }
         Text(title, color = Palette.Ink, fontSize = 24.sp, fontWeight = FontWeight.Bold)
         OutlinedTextField(value = query, onValueChange = { query = it }, label = { Text("アプリをさがす") }, modifier = Modifier.fillMaxWidth(), singleLine = true, shape = RoundedCornerShape(24.dp), colors = OutlinedTextFieldDefaults.colors(focusedContainerColor = Palette.InputFace, unfocusedContainerColor = Palette.InputFace, focusedBorderColor = Palette.Pink, unfocusedBorderColor = Palette.Line, focusedLabelColor = Palette.InkSoft, unfocusedLabelColor = Palette.InkSoft, focusedTextColor = Palette.Ink, unfocusedTextColor = Palette.Ink))
+        if (query.isBlank() && apps.size > shown.size) Text("一覧は200件まで。続きは上の検索で探せるよ", color = Palette.InkSoft, fontSize = 13.sp)
         LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             items(shown, key = { it.pkg }) { app ->
                 val sel = selected == app.pkg
@@ -1624,7 +1648,15 @@ private fun TriggerDetailEditor(
             TriggerType.TIME -> {
                 val timePart = param.substringBefore("@")
                 val tparts = timePart.split(":"); val curH = tparts.getOrNull(0)?.toIntOrNull() ?: 22; val curM = tparts.getOrNull(1)?.toIntOrNull() ?: 0
-                fun setTime(h: Int, m: Int) { val d = Logic.timeDaysOf(param); onParam("%02d:%02d".format(h, m) + if (d == null) "" else "@" + d.sorted().joinToString("")) }
+                fun setTime(h: Int, m: Int) {
+                    val d = Logic.timeDaysOf(param)
+                    val suffix = when {
+                        d == null || d.size == 7 -> ""
+                        d.isEmpty() -> "@"
+                        else -> "@" + d.sorted().joinToString("")
+                    }
+                    onParam("%02d:%02d".format(h, m) + suffix)
+                }
                 val hourState = rememberLazyListState(initialFirstVisibleItemIndex = (curH - 1).coerceAtLeast(0))
                 val minState = rememberLazyListState(initialFirstVisibleItemIndex = ((curM / 5) - 1).coerceAtLeast(0))
                 Text("時刻：${"%02d:%02d".format(curH, curM)}", color = Palette.Ink, fontWeight = FontWeight.Bold, fontSize = 15.sp)
@@ -1642,14 +1674,19 @@ private fun TriggerDetailEditor(
                         }
                     }
                 }
-                Text("曜日（全部オンなら毎日）", color = Palette.Ink, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                Text(if (Logic.timeDaysOf(param)?.isEmpty() == true) "曜日を1つ以上選んでください。このままだと保存できません" else "曜日（全部オンなら毎日）", color = Palette.Ink, fontWeight = FontWeight.Bold, fontSize = 15.sp)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     listOf(1 to "日", 2 to "月", 3 to "火", 4 to "水", 5 to "木", 6 to "金", 7 to "土").forEach { (d, label) ->
                         val curSet = Logic.timeDaysOf(param) ?: setOf(1, 2, 3, 4, 5, 6, 7)
                         val on = curSet.contains(d)
                         Box(Modifier.clip(RoundedCornerShape(999.dp)).background(if (on) solidBrush(Palette.Pink) else tintBrush(Palette.Line)).clickable {
                             val ns = curSet.toMutableSet(); if (ns.contains(d)) ns.remove(d) else ns.add(d)
-                            onParam(timePart + if (ns.isEmpty() || ns.size == 7) "" else "@" + ns.sorted().joinToString(""))
+                            val suffix = when {
+                                ns.isEmpty() -> "@"
+                                ns.size == 7 -> ""
+                                else -> "@" + ns.sorted().joinToString("")
+                            }
+                            onParam(timePart + suffix)
                         }.padding(horizontal = 11.dp, vertical = 8.dp)) { Text(label, color = if (on) Color.White else Palette.Ink, fontWeight = FontWeight.Bold, fontSize = 13.sp) }
                     }
                 }
@@ -1704,6 +1741,8 @@ private fun TriggerDetailEditor(
                 Text("バックグラウンド監視が必要です", color = Palette.InkSoft, fontSize = 13.sp)
             }
             TriggerType.WIFI_CONNECTED -> {
+                OutlinedTextField(value = param, onValueChange = onParam, label = { Text("家のWi-Fi名（空なら、どのWi-Fiでも）") }, modifier = Modifier.fillMaxWidth(), singleLine = true, shape = RoundedCornerShape(24.dp), colors = OutlinedTextFieldDefaults.colors(focusedContainerColor = Palette.InputFace, unfocusedContainerColor = Palette.InputFace, focusedBorderColor = Palette.Pink, unfocusedBorderColor = Palette.Line, focusedLabelColor = Palette.InkSoft, unfocusedLabelColor = Palette.InkSoft, focusedTextColor = Palette.Ink, unfocusedTextColor = Palette.Ink))
+                Text("Wi-Fiそのものにつながったときに動きます。ネットの本線がモバイルのままでも見ます。", color = Palette.InkSoft, fontSize = 13.sp)
                 Text("バックグラウンド監視が必要です", color = Palette.InkSoft, fontSize = 13.sp)
             }
             TriggerType.BLUETOOTH -> {

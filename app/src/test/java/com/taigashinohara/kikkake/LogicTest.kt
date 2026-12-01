@@ -2,6 +2,7 @@ package com.taigashinohara.kikkake
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.Calendar
@@ -94,12 +95,17 @@ class LogicTest {
         assertTrue(Logic.batteryRisen(50, 100, 80))
         assertTrue(!Logic.batteryRisen(80, 90, 80))
         assertTrue(!Logic.batteryRisen(50, 79, 80))
+        assertTrue(Logic.batteryRisen(98, 99, 100))
+        assertTrue(Logic.batteryRisen(99, 100, 100))
+        assertTrue(!Logic.batteryRisen(99, 99, 100))
     }
 
     @Test fun timeDays() {
         assertEquals(null, Logic.timeDaysOf("22:00"))
         assertEquals(null, Logic.timeDaysOf("22:00@1234567"))
         assertEquals(setOf(2, 3, 4, 5, 6), Logic.timeDaysOf("22:00@23456"))
+        assertEquals(emptySet<Int>(), Logic.timeDaysOf("22:00@"))
+        assertEquals("曜日を1つ以上選んでください。", configurationError(TriggerType.TIME, "22:00@", listOf(ActionItem(ActionType.NOTIFICATION))))
         assertEquals("平日", Logic.daysLabel(setOf(2, 3, 4, 5, 6)))
         assertEquals("週末", Logic.daysLabel(setOf(1, 7)))
     }
@@ -114,9 +120,9 @@ class LogicTest {
     @Test fun expandRepeatsDuplicatesPrevious() {
         val input = listOf(ActionItem(ActionType.VIBRATE), ActionItem(ActionType.REPEAT, "3回"), ActionItem(ActionType.RING))
         val out = Logic.expandRepeats(input)
-        assertEquals(5, out.size)
-        assertEquals(ActionType.VIBRATE, out[3].type)
-        assertEquals(ActionType.RING, out[4].type)
+        assertEquals(4, out.size)
+        assertEquals(ActionType.VIBRATE, out[2].type)
+        assertEquals(ActionType.RING, out[3].type)
         assertEquals(1, Logic.expandRepeats(listOf(ActionItem(ActionType.REPEAT, "2回"), ActionItem(ActionType.RING))).size)
     }
 
@@ -191,6 +197,27 @@ class LogicTest {
         assertFalse(Logic.waitUsesAlarm("5分"))
         assertFalse(Logic.waitUsesAlarm("30秒"))
         assertFalse(Logic.waitUsesAlarm(""))
+    }
+
+    @Test fun volumeStepsFromCurrentAndWifiNameAndApps() {
+        assertEquals(13, Logic.adjustedVolume(12, 15, up = true))
+        assertEquals(11, Logic.adjustedVolume(12, 15, up = false))
+        assertEquals(15, Logic.adjustedVolume(15, 15, up = true))
+        assertEquals(140, Logic.restoredBrightness(-1))
+        assertEquals(40, Logic.restoredBrightness(40))
+        assertTrue(Logic.wifiNameMatches("", "cafe"))
+        assertTrue(Logic.wifiNameMatches("Home", "\"home\""))
+        assertFalse(Logic.wifiNameMatches("Home", "cafe"))
+        assertFalse(Logic.wifiNameMatches("Home", null))
+        assertFalse(Logic.wifiNameMatches("Home", "<unknown ssid>"))
+        val apps = (1..201).map { AppEntry("アプリ$it", "pkg$it") }
+        assertEquals(200, Logic.visibleApps(apps, "").size)
+        assertEquals("pkg201", Logic.visibleApps(apps, "アプリ201").single().pkg)
+        assertEquals("Webに送るは https だけ使えます。", configurationError(TriggerType.NFC, "", listOf(ActionItem(ActionType.WEB_REQUEST, "http://example.com"))))
+        assertNull(configurationError(TriggerType.NFC, "", listOf(ActionItem(ActionType.WEB_REQUEST, "https://example.com"))))
+        val place = Macro(1, "家", TriggerType.LOCATION, "arrive@1,2", listOf(ActionItem(ActionType.NOTIFICATION)))
+        val perms = Engine.PermState(notif = true, dnd = true, write = true, exact = true, usage = true, location = true, calendar = true, bt = true, notiflisten = true, locationAlways = false)
+        assertTrue("location_always" in missingPermKeys(listOf(place), perms))
     }
 
     @Test fun dayStrip_fallbackWording() {
