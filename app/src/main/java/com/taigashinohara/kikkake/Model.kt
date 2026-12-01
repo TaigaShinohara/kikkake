@@ -280,6 +280,19 @@ object Logic {
         return ((Math.round(ut * 60.0).toInt() + tzOffsetMinutes) % 1440 + 1440) % 1440
     }
 
+    // 少し待つ、の長さ。空欄は作る画面の初期表示（30秒）と同じ。不明な値も30秒に落とす
+    fun waitSeconds(param: String): Long = when (param) {
+        "10秒" -> 10L
+        "30秒" -> 30L
+        "1分" -> 60L
+        "5分" -> 300L
+        "20分" -> 20L * 60
+        else -> 30L
+    }
+
+    // 9分の実行枠に収まらない待ちは、その場で眠らずアラームで続きを起こす
+    fun waitUsesAlarm(param: String): Boolean = waitSeconds(param) > 8 * 60
+
     fun constraintOk(type: ConstraintType, dayOfWeek: Int, hour: Int): Boolean = when (type) {
         ConstraintType.NONE -> true
         ConstraintType.WEEKDAY -> dayOfWeek in 2..6

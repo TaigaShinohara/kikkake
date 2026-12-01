@@ -3,14 +3,22 @@ package com.taigashinohara.kikkake
 import android.Manifest
 import android.app.AlarmManager
 import android.app.Application
+import android.app.Notification
 import android.app.NotificationManager
 import android.content.ContentProvider
 import android.content.ContentValues
 import android.content.Context
+import android.content.Intent
 import android.database.Cursor
 import android.database.MatrixCursor
+import android.media.AudioManager
 import android.net.Uri
 import android.provider.CalendarContract
+import android.provider.Settings
+import androidx.work.Configuration
+import androidx.work.WorkInfo
+import androidx.work.WorkManager
+import androidx.work.WorkQuery
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -152,5 +160,95 @@ class AutomationRegressionTest {
         assertFalse(queried.contains("attendeeEmail"))
         // The first event belongs to the following local day on a 23-hour day.
         assertEquals(DayFace.OPEN, DayLogic.faceFor(listOf(DayEventSpan(end + 1, end + 1_000, true)), start, end))
+    }
+
+    @Test
+    fun twentyMinuteWaitSchedulesResumeInsteadOfThirtySeconds() = runBlocking {
+        val macro = Macro(21, "お昼寝", TriggerType.TIME, "13:00", listOf(
+            ActionItem(ActionType.WAIT, "20分"),
+            ActionItem(ActionType.NOTIFICATION, "起きたよ")
+        ), enabled = true)
+        store.save(listOf(macro))
+        val before = System.currentTimeMillis()
+        val result = Engine.execute(app, macro)
+        assertEquals("wait", result.status)
+        assertTrue(result.message.contains("20分"))
+        val alarm = shadowOf(app.getSystemService(AlarmManager::class.java)).scheduledAlarms.single()
+        val saved = shadowOf(alarm.operation).savedIntent
+        assertTrue(saved.getBooleanExtra(Engine.EXTRA_RESUME, false))
+        assertEquals(1, saved.getIntExtra(Engine.EXTRA_RESUME_INDEX, -1))
+        val delta = alarm.triggerAtTime - before
+        assertTrue("wait was ${delta}ms", delta in 19 * 60_000L..21 * 60_000L)
+        val continued = Engine.execute(app, macro, startIndex = 1)
+        assertEquals("ok", continued.status)
+        val text = shadowOf(app.getSystemService(NotificationManager::class.java)).allNotifications
+            .mapNotNull { it.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString() }
+        assertTrue(text.any { it.contains("起きたよ") })
+    }
+
+    @Test
+    fun resumeAlarmHandsTheRestToTheWorker() {
+        if (!WorkManager.isInitialized()) WorkManager.initialize(app, Configuration.Builder().build())
+        val macro = Macro(22, "続き", TriggerType.TIME, "13:00", listOf(
+            ActionItem(ActionType.WAIT, "20分"),
+            ActionItem(ActionType.NOTIFICATION, "起きたよ")
+        ), enabled = true)
+        store.save(listOf(macro))
+        val before = workCount()
+        AlarmReceiver().onReceive(app, Intent(app, AlarmReceiver::class.java)
+            .putExtra(Engine.EXTRA_MACRO_ID, macro.id)
+            .putExtra(Engine.EXTRA_RESUME, true)
+            .putExtra(Engine.EXTRA_RESUME_INDEX, 1)
+            .putExtra("identity", macro.executionIdentity()))
+        assertTrue(workCount() > before)
+    }
+
+    private fun workCount(): Int = Executors.newSingleThreadExecutor().submit<List<WorkInfo>> {
+        WorkManager.getInstance(app).getWorkInfos(
+            WorkQuery.Builder.fromStates(listOf(WorkInfo.State.ENQUEUED, WorkInfo.State.RUNNING, WorkInfo.State.BLOCKED)).build()
+        ).get(5, TimeUnit.SECONDS)
+    }.get(8, TimeUnit.SECONDS).size
+
+    @Test
+    fun musicPlayWithoutActivePlayerIsFailure() = runBlocking {
+        val result = Engine.executeTest(app, Macro(3, "音楽", TriggerType.TIME, "07:00", listOf(ActionItem(ActionType.MUSIC_PLAY))))
+        assertEquals("fail", result.status)
+        assertTrue(result.message.contains("音楽"))
+    }
+
+    @Test
+    fun musicPlaySucceedsWhenAlreadyPlaying() = runBlocking {
+        shadowOf(app.getSystemService(AudioManager::class.java)).setIsMusicActive(true)
+        val result = Engine.executeTest(app, Macro(4, "音楽", TriggerType.TIME, "07:00", listOf(ActionItem(ActionType.MUSIC_PLAY))))
+        assertEquals("ok", result.status)
+    }
+
+    @Test
+    fun stateTriggersNeedMonitorAndFireOnTheNextEdge() {
+        assertTrue(TriggerType.AIRPLANE.needsDeviceMonitor)
+        assertTrue(TriggerType.POWER_SAVE.needsDeviceMonitor)
+        assertTrue(TriggerType.DND_STATE.needsDeviceMonitor)
+        if (!WorkManager.isInitialized()) {
+            WorkManager.initialize(app, Configuration.Builder().build())
+        }
+        store.save(listOf(Macro(9, "機内", TriggerType.AIRPLANE, "on", listOf(ActionItem(ActionType.NOTIFICATION)), enabled = true)))
+        Settings.Global.putInt(app.contentResolver, Settings.Global.AIRPLANE_MODE_ON, 0)
+        val seeded = workCount()
+        Engine.checkStateEdges(app)
+        assertEquals(0, StateStore(app).stateAirplane)
+        assertEquals(seeded, workCount())
+        Settings.Global.putInt(app.contentResolver, Settings.Global.AIRPLANE_MODE_ON, 1)
+        Engine.checkStateEdges(app)
+        assertEquals(1, StateStore(app).stateAirplane)
+        assertTrue(workCount() > seeded)
+    }
+
+    @Test
+    fun airplaneMacroStartsDeviceMonitorWhenWatchingIsOn() {
+        store.save(listOf(Macro(8, "機内", TriggerType.AIRPLANE, "on", enabled = true)))
+        StateStore(app).deviceMonitoringEnabled = true
+        DeviceMonitorService.refresh(app)
+        val started = shadowOf(app).nextStartedService
+        assertEquals(DeviceMonitorService::class.java.name, started?.component?.className)
     }
 }

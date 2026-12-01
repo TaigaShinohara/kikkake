@@ -265,6 +265,21 @@ fun rememberApps(): List<AppEntry>? {
 
 private data class ActionConfirmation(val macro: Macro?, val title: String, val button: String, val onConfirm: (Macro) -> Unit)
 
+@Composable
+private fun DangerousActionExplanations(actions: List<ActionItem>) {
+    Column(Modifier.heightIn(max = 250.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        actions.filter { it.type.needsActivationConfirmation }.forEach { item ->
+            val explanation = when (item.type) {
+                ActionType.WEATHER_NOTIFY -> "おおよその位置を Open-Meteo に送ります。"
+                ActionType.WEB_REQUEST -> "次の送信先にアクセスします。 ${item.param}"
+                else -> item.param
+            }
+            Text(item.type.label, fontWeight = FontWeight.Bold)
+            Text(explanation)
+        }
+    }
+}
+
 private val actionListSaver = listSaver<List<ActionItem>, String>(
     save = { list -> list.flatMap { listOf(it.type.name, it.param) } },
     restore = { list -> list.chunked(2).map { ActionItem(ActionType.valueOf(it[0]), it[1]) } }
@@ -346,6 +361,7 @@ fun KikkakeApp() {
     var confirmEnable by remember { mutableStateOf<Macro?>(null) }
     var confirmTest by remember { mutableStateOf<Macro?>(null) }
     var confirmTemplate by remember { mutableStateOf<Macro?>(null) }
+    var confirmWizard by remember { mutableStateOf<Macro?>(null) }
     var showAiSettings by remember { mutableStateOf(false) }
     var aiKeyInput by remember { mutableStateOf("") }
     var aiKeySet by remember { mutableStateOf(false) }
@@ -403,6 +419,19 @@ fun KikkakeApp() {
         }
     }
 
+    fun wizardDraft(): Macro {
+        val t = TriggerType.valueOf(wTrigger)
+        val items = wActions
+        val nm = wName.ifBlank { Logic.autoName(t, items) }
+        val constraint = ConstraintType.valueOf(wConstraint)
+        return if (editingId > 0) {
+            val current = macros.first { it.id == editingId }
+            current.copy(name = nm, trigger = t, triggerParam = wParam, actions = items, constraintType = constraint, constraintParam = wConstraintParam)
+        } else {
+            Macro(id = System.currentTimeMillis(), name = nm, trigger = t, triggerParam = wParam, actions = items, constraintType = constraint, constraintParam = wConstraintParam, enabled = true)
+        }
+    }
+
     fun addMacro(draft: Macro, message: String) {
         val (all, created) = store.add(listOf(draft))
         macros = all
@@ -417,6 +446,19 @@ fun KikkakeApp() {
             listState.animateScrollToItem(if (idx >= 0) idx / 2 + 1 else 1)
             snackbarHost.showSnackbar(message)
         }
+    }
+
+    fun persistWizard(draft: Macro) {
+        if (editingId > 0) {
+            macros = store.update { list -> list.map { if (it.id == editingId) draft else it } }
+            afterMacroChange(editingId)
+            if (draft.enabled && missingPermKeys(context, listOf(draft)).isNotEmpty()) permGuide = draft
+            Toast.makeText(context, "直したよ", Toast.LENGTH_SHORT).show()
+        } else {
+            addMacro(draft, "作れたよ！「${draft.name}」")
+        }
+        confirmWizard = null
+        screen = "home"
     }
 
     if (pickerTarget.isNotEmpty()) {
@@ -460,30 +502,20 @@ fun KikkakeApp() {
             onNext = { if (wStep < 3) wStep++ },
             onBack = { if (wStep > 1) wStep-- else screen = "home" },
             onSave = {
-                val t = TriggerType.valueOf(wTrigger)
-                val items = wActions
-                val nm = wName.ifBlank { Logic.autoName(t, items) }
-                if (editingId > 0) {
-                    macros = store.update { list ->
-                        list.map { current ->
-                            if (current.id == editingId) current.copy(
-                                name = nm, trigger = t, triggerParam = wParam, actions = items,
-                                constraintType = ConstraintType.valueOf(wConstraint), constraintParam = wConstraintParam
-                            ) else current
-                        }
-                    }
-                    afterMacroChange(editingId)
-                    macros.find { it.id == editingId && it.enabled }?.let {
-                        if (missingPermKeys(context, listOf(it)).isNotEmpty()) permGuide = it
-                    }
-                    Toast.makeText(context, "直したよ", Toast.LENGTH_SHORT).show()
-                } else {
-                    val m = Macro(id = System.currentTimeMillis(), name = nm, trigger = t, triggerParam = wParam, actions = items, constraintType = ConstraintType.valueOf(wConstraint), constraintParam = wConstraintParam, enabled = true)
-                    addMacro(m, "作れたよ！「${nm}」")
-                }
-                screen = "home"
+                val draft = wizardDraft()
+                if (draft.enabled && draft.actions.any { it.type.needsActivationConfirmation }) confirmWizard = draft
+                else persistWizard(draft)
             }
         )
+        confirmWizard?.let { draft ->
+            AlertDialog(
+                onDismissRequest = { confirmWizard = null },
+                title = { Text("この動作を保存しますか？") },
+                text = { DangerousActionExplanations(draft.actions) },
+                confirmButton = { TextButton(onClick = { persistWizard(draft) }) { Text("確認して保存") } },
+                dismissButton = { TextButton(onClick = { confirmWizard = null }) { Text("やめる") } }
+            )
+        }
         return
     }
 
@@ -554,19 +586,7 @@ fun KikkakeApp() {
         AlertDialog(
             onDismissRequest = ::dismissRisk,
             title = { Text(riskTitle) },
-            text = {
-                Column(Modifier.heightIn(max = 250.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    riskMacro.actions.filter { it.type.needsActivationConfirmation }.forEach { item ->
-                        val explanation = when (item.type) {
-                            ActionType.WEATHER_NOTIFY -> "おおよその位置を Open-Meteo に送ります。"
-                            ActionType.WEB_REQUEST -> "次の送信先にアクセスします。 ${item.param}"
-                            else -> item.param
-                        }
-                        Text(item.type.label, fontWeight = FontWeight.Bold)
-                        Text(explanation)
-                    }
-                }
-            },
+            text = { DangerousActionExplanations(riskMacro.actions) },
             confirmButton = { TextButton(onClick = { dismissRisk(); onRiskConfirm(riskMacro) }) { Text(riskButton) } },
             dismissButton = { TextButton(onClick = ::dismissRisk) { Text("やめる") } }
         )
@@ -797,7 +817,7 @@ fun CustomizeScreen(
                         when {
                             monitoringRunning -> "監視中。通知から停止できます。"
                             monitoringEnabled -> "待機中。対象の自動化がオンになると監視を開始します。"
-                            else -> "充電、有線ヘッドホン、Wi-Fi、電池、アプリ開閉、場所に必要です。監視中は通知を表示します。"
+                            else -> "充電、有線ヘッドホン、Wi-Fi、電池、アプリ開閉、場所、省電力、機内モード、集中モードに必要です。監視中は通知を表示します。"
                         },
                         color = Palette.InkSoft, fontSize = 13.sp, lineHeight = 21.sp
                     )
@@ -1105,13 +1125,14 @@ fun RunLogSection(entries: List<RunEntry>) {
                 val marker = when (entry.status) {
                     "ok" -> "✓"
                     "ready" -> "通知"
+                    "wait" -> "待機"
                     "partial" -> "一部実行"
                     "skip" -> "見送り"
                     else -> "失敗"
                 }
                 val color = when (entry.status) {
                     "ok" -> Palette.Ink
-                    "ready" -> Palette.Sky
+                    "ready", "wait" -> Palette.Sky
                     else -> Palette.Orange
                 }
                 Text("$marker ${entry.name}（$time）", fontSize = 15.sp, color = color, lineHeight = 22.sp)
@@ -1144,7 +1165,7 @@ fun HelpScreen(onBack: () -> Unit) {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("困ったときは", fontWeight = FontWeight.Bold, fontSize = 18.sp, color = Palette.Ink)
                 HelpTip("動かない時は、マイセットの「権限チェック」を見てね。足りない許可があると動きません。")
-                HelpTip("充電・有線ヘッドホン・Wi-Fi・電池・アプリ開閉・場所には、バックグラウンド監視が必要です。")
+                HelpTip("充電・有線ヘッドホン・Wi-Fi・電池・アプリ開閉・場所・省電力・機内モード・集中モードには、バックグラウンド監視が必要です。")
             }
         }
         Spacer(Modifier.height(24.dp))
@@ -1228,7 +1249,7 @@ fun MissingPermRows(macros: List<Macro>, tick: Int, compact: Boolean = false, on
     val context = LocalContext.current
     val running by DeviceMonitorService.running.collectAsState()
     val keys = remember(tick, macros, running) { missingPermKeys(context, macros.filter { it.enabled }) }
-    if ("monitor" in keys) PermRow("バックグラウンド監視", "充電・つながり・電池・アプリ開閉・場所を検出", "監視を開始すると端末に通知を出します", compact = compact, onClick = onStartMonitoring)
+    if ("monitor" in keys) PermRow("バックグラウンド監視", "充電・つながり・電池・アプリ開閉・場所・省電力・機内・集中を検出", "監視を開始すると端末に通知を出します", compact = compact, onClick = onStartMonitoring)
     if ("notif" in keys) PermRow("通知", "実行結果や画面を開く案内に必要", "開いた画面で「通知」をオンにしてね", compact = compact) {
         val i = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply { putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName) }
         context.startActivity(i)
@@ -1717,6 +1738,7 @@ private fun TriggerDetailEditor(
                         Box(Modifier.clip(RoundedCornerShape(999.dp)).background(if (param == v) solidBrush(Palette.Pink) else tintBrush(Palette.Line)).clickable { onParam(v) }.padding(horizontal = 16.dp, vertical = 8.dp)) { Text(label, color = if (param == v) Color.White else Palette.Ink, fontWeight = FontWeight.Bold) }
                     }
                 }
+                Text("バックグラウンド監視が必要です", color = Palette.InkSoft, fontSize = 13.sp)
             }
             else -> {}
         }

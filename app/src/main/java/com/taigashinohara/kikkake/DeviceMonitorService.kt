@@ -34,7 +34,10 @@ internal val TriggerType.needsDeviceMonitor: Boolean
     get() = when (this) {
         TriggerType.CHARGING_START, TriggerType.CHARGING_DONE, TriggerType.HEADSET,
         TriggerType.BATTERY_LOW, TriggerType.BATTERY_RISES, TriggerType.WIFI_CONNECTED,
-        TriggerType.APP_LAUNCH, TriggerType.APP_CLOSED, TriggerType.LOCATION -> true
+        TriggerType.APP_LAUNCH, TriggerType.APP_CLOSED, TriggerType.LOCATION,
+        // 省電力はマニフェストの受信には届かない。機内モードも対象SDKでは届かない。
+        // 集中モードは監視サービスが動いているときだけ即時に届く。いずれもここで常駐する
+        TriggerType.POWER_SAVE, TriggerType.AIRPLANE, TriggerType.DND_STATE -> true
         else -> false
     }
 
@@ -207,6 +210,8 @@ class DeviceMonitorService : Service() {
         previousWifi = Engine.isWifiConnected(this)
         connectivity.registerDefaultNetworkCallback(networkCallback, handler)
         registered = true
+        // 今の状態だけ覚えて、開始直後には発火させない。このあとの変化は受信で即時に動く
+        Engine.checkStateEdges(this)
     }
 
     private fun onWifi(connected: Boolean) {

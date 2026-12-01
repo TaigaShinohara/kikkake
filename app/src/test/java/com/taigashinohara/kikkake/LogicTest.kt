@@ -180,6 +180,19 @@ class LogicTest {
         // どの顔でも3件は候補がある（場面タグの付け忘れ防止）
         DayFace.values().forEach { f -> assertEquals("face $f", 3, DayLogic.recommendedFor(f, emptySet()).size) }
     }
+    @Test fun napWaitIsTwentyMinutesAndUsesAlarm() {
+        val nap = Templates.first { it.title == "お昼寝タイマー" }
+        assertEquals("20分", nap.actions.first { it.type == ActionType.WAIT }.param)
+        assertEquals(1200L, Logic.waitSeconds("20分"))
+        assertEquals(300L, Logic.waitSeconds("5分"))
+        assertEquals(30L, Logic.waitSeconds("30秒"))
+        assertEquals(30L, Logic.waitSeconds(""))
+        assertTrue(Logic.waitUsesAlarm("20分"))
+        assertFalse(Logic.waitUsesAlarm("5分"))
+        assertFalse(Logic.waitUsesAlarm("30秒"))
+        assertFalse(Logic.waitUsesAlarm(""))
+    }
+
     @Test fun dayStrip_fallbackWording() {
         assertTrue(DayLogic.stripText(DayFace.BUSY, fromCalendar = false).contains("曜日と時間帯"))
         assertTrue(DayLogic.stripText(DayFace.OPEN, fromCalendar = true).contains("予定が少なめ"))
