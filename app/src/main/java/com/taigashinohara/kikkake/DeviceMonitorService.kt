@@ -53,6 +53,7 @@ class DeviceMonitorService : Service() {
     private var previousPower: Boolean? = null
     private var previousHeadset: Boolean? = null
     private var previousBattery: Int? = null
+    private var lastPlugged = 0
     private val wifiNames = mutableMapOf<Network, String?>()
     private var acceptWifi = false
     private var usageThread: HandlerThread? = null
@@ -214,6 +215,7 @@ class DeviceMonitorService : Service() {
             addAction(NotificationManager.ACTION_INTERRUPTION_FILTER_CHANGED)
         }
         previousPower = Engine.isCharging(this)
+        registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))?.let { rememberPlug(it) }
         ContextCompat.registerReceiver(this, signals, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
         acceptWifi = false
         wifiNames.clear()
@@ -247,12 +249,23 @@ class DeviceMonitorService : Service() {
     private fun onPower(power: Boolean) {
         val oldPower = previousPower
         previousPower = power
-        if (oldPower != null && oldPower != power) {
-            Engine.enqueueTriggered(this, if (power) TriggerType.CHARGING_START else TriggerType.CHARGING_DONE)
+        if (oldPower == null || oldPower == power) return
+        if (power) {
+            Engine.enqueueTriggered(this, TriggerType.CHARGING_START)
+            return
         }
+        val cable = Logic.cableUnplugged(lastPlugged)
+        lastPlugged = 0
+        if (cable) Engine.enqueueTriggered(this, TriggerType.CHARGING_DONE)
+    }
+
+    private fun rememberPlug(intent: Intent) {
+        val plugged = intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0)
+        if (plugged != 0) lastPlugged = plugged
     }
 
     private fun onBatteryLevel(intent: Intent) {
+        rememberPlug(intent)
         val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
         val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, -1)
         if (level >= 0 && scale > 0) {

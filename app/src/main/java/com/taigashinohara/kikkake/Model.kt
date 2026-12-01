@@ -116,6 +116,7 @@ internal fun configurationError(trigger: TriggerType, param: String, actions: Li
         actions.any { it.type == ActionType.WEB_REQUEST && it.param.trim().startsWith("http://", ignoreCase = true) } ->
             "Webに送るは https だけ使えます。"
         trigger == TriggerType.TIME && Logic.timeDaysOf(param)?.isEmpty() == true -> "曜日を1つ以上選んでください。"
+        trigger == TriggerType.NFC && param.isBlank() -> "NFCタグをかざして覚えてください。"
         else -> null
     }
 }
@@ -205,12 +206,15 @@ object Logic {
     // タイルのチップ表示用に、きっかけ側と動作側を分けて返す（v2.13.2）。動作が無ければ actionPart は null
     // アプリ名の括弧書き（アプリを開いたら（YouTube）等）はチップでは落とす。チップは短さが命で、詳しくは編集で見る
     fun tileSummaryParts(m: Macro): Pair<String, String?> {
-        var triggerPart = summary(m).substringBefore(" → ")
-        if (m.trigger == TriggerType.APP_LAUNCH || m.trigger == TriggerType.APP_CLOSED || m.trigger == TriggerType.NOTIFICATION_POSTED) {
-            triggerPart = triggerPart.substringBefore("（")
+        // 2列タイルでは括弧や「ほかN件」が途中で切れる。短い名前だけにして、意味が残るようにする
+        val triggerPart = when (m.trigger) {
+            TriggerType.TIME -> m.triggerParam.substringBefore("@").ifBlank { m.trigger.label }
+            TriggerType.SUN_EVENT -> if (m.triggerParam.startsWith("sunrise")) "日の出" else "日の入り"
+            else -> m.trigger.label
         }
         val first = m.actions.firstOrNull()?.type?.label ?: return triggerPart to null
-        val actionPart = if (m.actions.size > 1) "$first ほか${m.actions.size - 1}件" else first
+        val extra = m.actions.size - 1
+        val actionPart = if (extra > 0) "$first＋$extra" else first
         return triggerPart to actionPart
     }
 
@@ -278,6 +282,16 @@ object Logic {
         if (name.isEmpty()) return true
         val now = actual?.trim()?.trim('"')?.takeIf { it.isNotEmpty() && it != "<unknown ssid>" } ?: return false
         return name.equals(now, ignoreCase = true)
+    }
+
+    // USB か AC のビットが立っているときだけ、ケーブルを抜いたことにする。ワイヤレスだけでは動かさない
+    fun cableUnplugged(pluggedBits: Int): Boolean = pluggedBits and (1 or 2) != 0
+
+    // 空の指定はどのタグでも、にはしない。覚えた識別子と一致したときだけ
+    fun nfcMatches(wanted: String, tagId: String): Boolean {
+        val id = wanted.trim()
+        if (id.isEmpty() || tagId.isBlank()) return false
+        return id.equals(tagId.trim(), ignoreCase = true)
     }
 
     fun visibleApps(apps: List<AppEntry>, query: String): List<AppEntry> {

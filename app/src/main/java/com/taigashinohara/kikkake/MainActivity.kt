@@ -216,15 +216,31 @@ class MainActivity : ComponentActivity() {
         super.onPause()
     }
 
+    private var nfcListener: ((String) -> Unit)? = null
+
+    fun setNfcListener(listener: ((String) -> Unit)?) {
+        nfcListener = listener
+        if (lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) refreshNfcReader(fromPostResume = true)
+    }
+
     fun refreshNfcReader(fromPostResume: Boolean = false) {
         if (!fromPostResume && !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
         val nfc = nfcAdapter() ?: return
-        if (MacroStore(this).load().any { it.enabled && it.trigger == TriggerType.NFC }) {
-            val technologies = NfcAdapter.FLAG_READER_NFC_A or NfcAdapter.FLAG_READER_NFC_B or
-                NfcAdapter.FLAG_READER_NFC_F or NfcAdapter.FLAG_READER_NFC_V or NfcAdapter.FLAG_READER_NFC_BARCODE
-            runCatching { nfc.enableReaderMode(this, { Engine.enqueueTriggered(applicationContext, TriggerType.NFC) }, technologies, null) }
-        } else {
+        val listening = nfcListener != null
+        val hasMacros = MacroStore(this).load().any { it.enabled && it.trigger == TriggerType.NFC }
+        if (!listening && !hasMacros) {
             runCatching { nfc.disableReaderMode(this) }
+            return
+        }
+        val technologies = NfcAdapter.FLAG_READER_NFC_A or NfcAdapter.FLAG_READER_NFC_B or
+            NfcAdapter.FLAG_READER_NFC_F or NfcAdapter.FLAG_READER_NFC_V or NfcAdapter.FLAG_READER_NFC_BARCODE
+        runCatching {
+            nfc.enableReaderMode(this, { tag ->
+                val id = tag.id?.joinToString("") { "%02X".format(it) }.orEmpty()
+                val capture = nfcListener
+                if (capture != null) android.os.Handler(android.os.Looper.getMainLooper()).post { capture(id) }
+                else Engine.onNfcTag(applicationContext, id)
+            }, technologies, null)
         }
     }
 
@@ -624,11 +640,13 @@ fun KikkakeApp() {
             Toast.makeText(context, "「${t.macroName}」はもうあるよ", Toast.LENGTH_SHORT).show()
         } else {
             val holdOff = (t.macroName == "帰宅モード" && t.trigger == TriggerType.WIFI_CONNECTED && t.param.isBlank()) ||
-                (t.macroName == "車の地図" && t.trigger == TriggerType.BLUETOOTH && t.param.isBlank())
+                (t.macroName == "車の地図" && t.trigger == TriggerType.BLUETOOTH && t.param.isBlank()) ||
+                (t.macroName == "帰宅セット" && t.trigger == TriggerType.NFC && t.param.isBlank())
             val m = Macro(id = System.currentTimeMillis() + t.title.hashCode(), name = t.macroName, trigger = t.trigger, triggerParam = t.param, actions = t.actions, constraintType = t.constraintType, enabled = !holdOff)
             val message = when (t.macroName) {
                 "帰宅モード" -> if (holdOff) "オフで追加したよ。家のWi-Fi名を入れてからオンにしてね" else "追加したよ！「${t.macroName}」"
                 "車の地図" -> if (holdOff) "オフで追加したよ。車の機器を選んでからオンにしてね" else "追加したよ！「${t.macroName}」"
+                "帰宅セット" -> if (holdOff) "オフで追加したよ。玄関のタグをかざして覚えてからオンにしてね" else "追加したよ！「${t.macroName}」"
                 else -> "追加したよ！「${t.macroName}」"
             }
             if (m.actions.any { it.type.needsActivationConfirmation }) {
@@ -736,8 +754,12 @@ fun KikkakeApp() {
                     Spacer(Modifier.width(4.dp))
                     Text("使い方", color = Palette.Sky, fontWeight = FontWeight.Bold, fontSize = 15.sp, modifier = Modifier.clickable { screen = "help" }.padding(horizontal = 8.dp, vertical = 10.dp))
                 }
-                // ブックマークはマイセットからも行けるように（v2.12.0）
-                Text("🔖 ブックマーク" + if (bookmarks.isNotEmpty()) "（${bookmarks.size}）" else "", color = Palette.Sky, fontWeight = FontWeight.Bold, fontSize = 14.sp, modifier = Modifier.clickable { bookmarksReturn = "home"; screen = "bookmarks" }.padding(vertical = 6.dp))
+                // ブックマークはマイセットからも行けるように（v2.12.0）。印はカードと同じしおり
+                Row(Modifier.clickable { bookmarksReturn = "home"; screen = "bookmarks" }.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    BookmarkMark(bookmarks.isNotEmpty())
+                    Spacer(Modifier.width(6.dp))
+                    Text("ブックマーク" + if (bookmarks.isNotEmpty()) "（${bookmarks.size}）" else "", color = Palette.Sky, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                }
             }
             if (macros.isEmpty()) {
                 item {
@@ -926,7 +948,11 @@ fun FeedScreen(macros: List<Macro>, onUse: (Template) -> Unit, onOpenMySet: () -
                 }
                 // ブックマークはピル型ボタンにして、大きい文字設定でも折り返さない（v2.10.0）
                 Box(Modifier.clip(RoundedCornerShape(999.dp)).background(tintBrush(Palette.SkyBg)).clickable { onOpenBookmarks() }.padding(horizontal = 12.dp, vertical = 8.dp)) {
-                    Text("🔖 ブックマーク" + if (bookmarks.isNotEmpty()) "（${bookmarks.size}）" else "", color = Palette.Sky, fontWeight = FontWeight.Bold, fontSize = 13.sp, maxLines = 1, softWrap = false)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        BookmarkMark(bookmarks.isNotEmpty())
+                        Spacer(Modifier.width(6.dp))
+                        Text("ブックマーク" + if (bookmarks.isNotEmpty()) "（${bookmarks.size}）" else "", color = Palette.Sky, fontWeight = FontWeight.Bold, fontSize = 13.sp, maxLines = 1, softWrap = false)
+                    }
                 }
             }
             LazyColumn(contentPadding = PaddingValues(bottom = 110.dp), modifier = Modifier.fillMaxSize().padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -1160,6 +1186,18 @@ fun hapticFeedback(view: View, strong: Boolean) {
     view.performHapticFeedback(c)
 }
 
+fun helpTriggerExamples(): List<String> = listOf(
+    "${TriggerType.CHARGING_START.icon} ${TriggerType.CHARGING_START.label}",
+    "${TriggerType.TIME.icon} 22:00",
+    "${TriggerType.BATTERY_LOW.icon} ${TriggerType.BATTERY_LOW.label}"
+)
+
+fun helpActionExamples(): List<String> = listOf(
+    "${ActionType.NOTIFICATION.icon} ${ActionType.NOTIFICATION.label}",
+    "${ActionType.SPEAK.icon} ${ActionType.SPEAK.label}",
+    "${ActionType.FLASHLIGHT.icon} ${ActionType.FLASHLIGHT.label}"
+)
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun HelpScreen(onBack: () -> Unit) {
@@ -1170,8 +1208,8 @@ fun HelpScreen(onBack: () -> Unit) {
         Text("使い方", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = Palette.Ink)
         Text("マイセットの「＋ つくる」から作れます。", fontSize = 15.sp, color = Palette.InkSoft, lineHeight = 24.sp)
         Column {
-            HelpStep("1", Palette.Pink, Palette.PinkBg, "きっかけを選ぶ", "「22時になったら」「電池が減ったら」みたいな、始まりの合図。", listOf("⚡ 充電開始", "🕐 22:00", "🔋 電池が少ない"), showLine = true)
-            HelpStep("2", Palette.Orange, Palette.OrangeBg, "やることを選ぶ", "静かにする、通知する…。組み合わせもOK。", listOf("🔔 通知を出す", "💬 声で知らせる", "🔦 ライト"), showLine = true)
+            HelpStep("1", Palette.Pink, Palette.PinkBg, "きっかけを選ぶ", "「22時になったら」「電池が減ったら」みたいな、始まりの合図。", helpTriggerExamples(), showLine = true)
+            HelpStep("2", Palette.Orange, Palette.OrangeBg, "やることを選ぶ", "静かにする、通知する…。組み合わせもOK。", helpActionExamples(), showLine = true)
             HelpStep("3", Palette.Purple, Palette.PurpleBg, "保存するだけ", "あとはスマホがやってくれる。作ったら「試す」で試せます。", emptyList(), showLine = false)
         }
         Box(Modifier.fillMaxWidth().glass(20, Palette.GlassCard).padding(16.dp)) {
@@ -1201,10 +1239,15 @@ fun HelpStep(num: String, color: Color, bg: Color, title: String, desc: String, 
             Text(title, fontWeight = FontWeight.Bold, fontSize = 18.sp, color = Palette.Ink)
             Text(desc, fontSize = 14.sp, color = Palette.InkSoft, lineHeight = 21.sp)
             if (examples.isNotEmpty()) {
-                FlowRow(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    examples.forEach { ex ->
-                        Box(Modifier.clip(RoundedCornerShape(999.dp)).background(tintBrush(bg)).padding(horizontal = 10.dp, vertical = 3.dp)) {
-                            Text(ex, color = color, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                // 折り返しの高さが親に切られないよう、2件ずつ段を分ける
+                Column(Modifier.padding(top = 4.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    examples.chunked(2).forEach { rowItems ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            rowItems.forEach { ex ->
+                                Box(Modifier.clip(RoundedCornerShape(999.dp)).background(tintBrush(bg)).padding(horizontal = 10.dp, vertical = 3.dp)) {
+                                    Text(ex, color = color, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                                }
+                            }
                         }
                     }
                 }
@@ -1385,7 +1428,7 @@ fun TileAction(text: String, modifier: Modifier = Modifier, onClick: () -> Unit)
 // v2.13.4：はみ出すときは … で省略する（実機の2列タイルでチップがタイルの端からはみ出して切れていた）
 @Composable
 fun TileChip(text: String, bg: Color, fg: Color) {
-    Box(Modifier.clip(RoundedCornerShape(999.dp)).background(tintBrush(bg)).padding(horizontal = 9.dp, vertical = 4.dp)) {
+    Box(Modifier.widthIn(max = 140.dp).clip(RoundedCornerShape(999.dp)).background(tintBrush(bg)).padding(horizontal = 9.dp, vertical = 4.dp)) {
         Text(text, color = fg, fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
     }
 }
@@ -1770,6 +1813,21 @@ private fun TriggerDetailEditor(
                 }
                 OutlinedTextField(value = param.substringAfter("|", ""), onValueChange = { onParam("$npkg|$it") }, label = { Text("キーワード（空なら全部の通知）") }, modifier = Modifier.fillMaxWidth(), singleLine = true, shape = RoundedCornerShape(24.dp), colors = OutlinedTextFieldDefaults.colors(focusedContainerColor = Palette.InputFace, unfocusedContainerColor = Palette.InputFace, focusedBorderColor = Palette.Pink, unfocusedBorderColor = Palette.Line, focusedLabelColor = Palette.Pink, unfocusedLabelColor = Palette.InkSoft, focusedTextColor = Palette.Ink, unfocusedTextColor = Palette.Ink))
                 Text("メール・メッセージ・お支払いの通知も、ここで拾えます", color = Palette.InkSoft, fontSize = 13.sp)
+            }
+            TriggerType.NFC -> {
+                val activity = context as? MainActivity
+                DisposableEffect(activity) {
+                    activity?.setNfcListener { id ->
+                        if (id.isBlank()) Toast.makeText(context, "このタグは識別できません", Toast.LENGTH_SHORT).show()
+                        else {
+                            onParam(id)
+                            Toast.makeText(context, "このタグを覚えたよ", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                    onDispose { activity?.setNfcListener(null) }
+                }
+                Text(if (param.isBlank()) "タグをかざして覚える（必須）" else "覚えたタグ：$param", color = Palette.Ink, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                Text("アプリを開いて、そのタグだけをかざしたときに動きます。別のタグでは動きません。", color = Palette.InkSoft, fontSize = 13.sp)
             }
             TriggerType.DND_STATE, TriggerType.POWER_SAVE, TriggerType.AIRPLANE -> {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

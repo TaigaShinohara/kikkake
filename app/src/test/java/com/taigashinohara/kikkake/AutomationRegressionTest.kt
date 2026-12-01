@@ -255,6 +255,20 @@ class AutomationRegressionTest {
     }
 
     @Test
+    fun backgroundClipboardFailsAndPutsTheTextOnANotification() = runBlocking {
+        val macro = Macro(31, "コピー", TriggerType.TIME, "07:00", listOf(ActionItem(ActionType.CLIPBOARD_COPY, "ありがとう")), enabled = true)
+        store.save(listOf(macro))
+        val result = Engine.execute(app, macro)
+        assertEquals("fail", result.status)
+        assertTrue(result.message, result.message.contains("通知に文を出しました"))
+        val text = shadowOf(app.getSystemService(NotificationManager::class.java)).allNotifications
+            .mapNotNull { it.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString() }
+        assertTrue(text.any { it.contains("ありがとう") })
+        val manual = Engine.execute(app, macro, manual = true)
+        assertEquals("ok", manual.status)
+    }
+
+    @Test
     fun airplaneMacroStartsDeviceMonitorWhenWatchingIsOn() {
         store.save(listOf(Macro(8, "機内", TriggerType.AIRPLANE, "on", enabled = true)))
         StateStore(app).deviceMonitoringEnabled = true

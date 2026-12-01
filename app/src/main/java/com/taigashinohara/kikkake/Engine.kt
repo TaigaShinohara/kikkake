@@ -683,9 +683,18 @@ object Engine {
             StepResult.Done
         }
         ActionType.CLIPBOARD_COPY -> {
-            val clipboard = context.getSystemService(android.content.ClipboardManager::class.java)
-            clipboard.setPrimaryClip(android.content.ClipData.newPlainText("kikkake", item.param))
-            StepResult.Done
+            val text = item.param
+            if (text.isBlank()) StepResult.Failed("コピーする文を設定してください")
+            else if (Build.VERSION.SDK_INT >= 29 && !manual) {
+                // Android 10 以降、アプリが前面に無いコピーは無視される。成功扱いにせず、文は通知で渡す
+                val posted = postNotify(context, macro, text)
+                if (posted) StepResult.Failed("裏からはコピーできないので、通知に文を出しました")
+                else StepResult.Failed("裏からはコピーできません。通知も出せませんでした")
+            } else {
+                val clipboard = context.getSystemService(android.content.ClipboardManager::class.java)
+                clipboard.setPrimaryClip(android.content.ClipData.newPlainText("kikkake", text))
+                StepResult.Done
+            }
         }
         ActionType.LOCATION_NOTIFY, ActionType.WEATHER_NOTIFY -> locationNotification(context, macro, item.type == ActionType.WEATHER_NOTIFY)
         ActionType.WAIT -> {
@@ -1047,6 +1056,12 @@ object Engine {
         MacroStore(context).load().filter {
             it.enabled && it.trigger == TriggerType.WIFI_CONNECTED &&
                 if (it.triggerParam.isBlank()) includeUnfiltered else Logic.wifiNameMatches(it.triggerParam, ssid)
+        }.forEach { MacroRunWorker.enqueue(context, it) }
+    }
+
+    fun onNfcTag(context: Context, tagId: String) {
+        MacroStore(context).load().filter {
+            it.enabled && it.trigger == TriggerType.NFC && Logic.nfcMatches(it.triggerParam, tagId)
         }.forEach { MacroRunWorker.enqueue(context, it) }
     }
 
