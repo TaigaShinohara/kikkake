@@ -269,6 +269,21 @@ class StateStore(context: Context) {
     var widgetText: String
         get() = prefs.getString("widgetText", "") ?: ""
         set(v) = prefs.edit().putString("widgetText", v).apply()
+    // 長い待ちの続きへ渡す、その回の AI の答え。空なら消す
+    fun saveResumeAi(macroId: Long, answer: String?) {
+        val key = "resumeAi:$macroId"
+        val editor = prefs.edit()
+        if (answer.isNullOrBlank()) editor.remove(key) else editor.putString(key, answer.take(4_000))
+        editor.apply()
+    }
+
+    fun consumeResumeAi(macroId: Long): String? {
+        val key = "resumeAi:$macroId"
+        val value = prefs.getString(key, null)?.ifBlank { null }
+        prefs.edit().remove(key).apply()
+        return value
+    }
+
     // 画面を消さない の解除時に戻す元の消灯時間（ミリ秒、-1=未保存）
     var screenTimeoutPrev: Int
         get() = prefs.getInt("screenTimeoutPrev", -1)

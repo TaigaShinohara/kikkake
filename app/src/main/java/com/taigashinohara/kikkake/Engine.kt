@@ -49,6 +49,8 @@ object Engine {
     const val CHANNEL_ID = "kikkake"
     const val EXTRA_MACRO_ID = "macro_id"
     const val EXTRA_SCHEDULE = "schedule"
+    const val EXTRA_RESUME = "resume_wait"
+    const val EXTRA_RESUME_INDEX = "resume_index"
 
     fun ensureChannel(context: Context) {
         val manager = context.getSystemService(NotificationManager::class.java)
@@ -430,25 +432,27 @@ object Engine {
         data object Done : StepResult
         data object WaitingForTap : StepResult
         data class Failed(val reason: String) : StepResult
+        data class Deferred(val label: String, val seconds: Long) : StepResult
     }
 
-    suspend fun execute(context: Context, macro: Macro) {
-        executeInternal(context, macro, manual = false)
+    suspend fun execute(context: Context, macro: Macro, startIndex: Int = 0, manual: Boolean = false): ExecResult {
+        return executeInternal(context, macro, manual = manual, startIndex = startIndex)
     }
 
-    suspend fun executeTest(context: Context, macro: Macro): ExecResult = executeInternal(context, macro, manual = true)
+    suspend fun executeTest(context: Context, macro: Macro): ExecResult = executeInternal(context, macro, manual = true, startIndex = 0)
 
     private fun recordRun(context: Context, macro: Macro, status: String, reason: String): ExecResult {
         StateStore(context).recordRun(macro.name, status, reason)
         return ExecResult(reason, status)
     }
 
-    private suspend fun executeInternal(context: Context, macro: Macro, manual: Boolean): ExecResult {
+    private suspend fun executeInternal(context: Context, macro: Macro, manual: Boolean, startIndex: Int): ExecResult {
         val cal = Calendar.getInstance()
-        if (!manual && !Logic.constraintOk(macro.constraintType, cal.get(Calendar.DAY_OF_WEEK), cal.get(Calendar.HOUR_OF_DAY))) {
+        // 長い待ちの続きは、初めの実行で条件を見ている。続きではやり直さない
+        if (startIndex == 0 && !manual && !Logic.constraintOk(macro.constraintType, cal.get(Calendar.DAY_OF_WEEK), cal.get(Calendar.HOUR_OF_DAY))) {
             return recordRun(context, macro, "skip", "${macro.constraintType.label}の条件に合いませんでした")
         }
-        if (!manual) {
+        if (startIndex == 0 && !manual) {
             val matches = when (macro.constraintType) {
                 ConstraintType.BATTERY_ABOVE -> batteryLevel(context) >= (macro.constraintParam.toIntOrNull() ?: 50)
                 ConstraintType.WIFI_ON -> isWifiConnected(context)
@@ -464,14 +468,17 @@ object Engine {
         val battery = batteryLevel(context)
         val store = MacroStore(context)
         val identity = if (manual) null else macro.executionIdentity()
-        var aiAnswer: String? = null
+        var aiAnswer: String? = if (startIndex > 0) StateStore(context).consumeResumeAi(macro.id) else null
         var done = 0
         var waiting = 0
         val failures = mutableListOf<String>()
+        var deferred: StepResult.Deferred? = null
         try {
             // WorkManager に停止される前に、処理し切れなかった分を履歴に残す
             withTimeout(9 * 60_000L) {
-                for (raw in Logic.expandRepeats(macro.actions)) {
+                val expanded = Logic.expandRepeats(macro.actions)
+                for ((index, raw) in expanded.withIndex()) {
+                    if (index < startIndex) continue
                     if (identity != null && store.load().none { it.id == macro.id && it.enabled && it.executionIdentity() == identity }) {
                         failures += "自動化の編集または停止を検出しました"
                         break
@@ -497,11 +504,23 @@ object Engine {
                         StepResult.Done -> done++
                         StepResult.WaitingForTap -> waiting++
                         is StepResult.Failed -> failures += "${item.type.label}：${result.reason}"
+                        is StepResult.Deferred -> {
+                            scheduleDeferredWait(context, macro, index + 1, result.seconds, manual, aiAnswer)
+                            deferred = result
+                            return@withTimeout
+                        }
                     }
                 }
             }
         } catch (_: TimeoutCancellationException) {
             failures += "自動化が実行時間の上限に達しました"
+        }
+        deferred?.let { pending ->
+            val detail = buildString {
+                append("${pending.label}後に続きを実行します")
+                if (failures.isNotEmpty()) append("／").append(failures.distinct().joinToString("／"))
+            }
+            return recordRun(context, macro, "wait", detail)
         }
         if (done > 0 || waiting > 0) {
             val now = System.currentTimeMillis()
@@ -599,17 +618,7 @@ object Engine {
                 StepResult.Done
             }
         }
-        ActionType.MEDIA_PLAY_PAUSE, ActionType.MEDIA_NEXT, ActionType.MUSIC_PLAY -> {
-            val key = when (item.type) {
-                ActionType.MEDIA_NEXT -> KeyEvent.KEYCODE_MEDIA_NEXT
-                ActionType.MUSIC_PLAY -> KeyEvent.KEYCODE_MEDIA_PLAY
-                else -> KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
-            }
-            val audio = context.getSystemService(AudioManager::class.java)
-            audio.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, key))
-            audio.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, key))
-            StepResult.Done
-        }
+        ActionType.MEDIA_PLAY_PAUSE, ActionType.MEDIA_NEXT, ActionType.MUSIC_PLAY -> confirmMediaAction(context, item.type)
         ActionType.VIBRATE -> {
             val vibrator = if (Build.VERSION.SDK_INT >= 31) context.getSystemService(VibratorManager::class.java).defaultVibrator
                 else @Suppress("DEPRECATION") context.getSystemService(Vibrator::class.java)
@@ -662,9 +671,13 @@ object Engine {
         }
         ActionType.LOCATION_NOTIFY, ActionType.WEATHER_NOTIFY -> locationNotification(context, macro, item.type == ActionType.WEATHER_NOTIFY)
         ActionType.WAIT -> {
-            val seconds = when (item.param) { "10秒" -> 10L; "1分" -> 60L; "5分" -> 300L; else -> 30L }
-            delay(seconds * 1_000)
-            StepResult.Done
+            val seconds = Logic.waitSeconds(item.param)
+            if (Logic.waitUsesAlarm(item.param)) {
+                StepResult.Deferred(item.param.ifBlank { "30秒" }, seconds)
+            } else {
+                delay(seconds * 1_000)
+                StepResult.Done
+            }
         }
         ActionType.WEB_REQUEST -> {
             if (webUri(item.param) == null) StepResult.Failed("送信先URLを設定してください")
@@ -794,6 +807,36 @@ object Engine {
         } catch (e: Exception) { fallback } finally { thread.quitSafely() }
     }
 
+    // 再生ボタンは、実際に音が始まった（または再生中だった）ときだけ成功にする。
+    // 送り先が無いのに成功と記録すると、音楽テンプレが動いたように見えて鳴らない。
+    private suspend fun confirmMediaAction(context: Context, type: ActionType): StepResult {
+        val audio = context.getSystemService(AudioManager::class.java)
+        val before = audio.isMusicActive
+        if (type == ActionType.MEDIA_NEXT && !before) return StepResult.Failed("再生中の音楽がありません")
+        if (type == ActionType.MUSIC_PLAY && before) return StepResult.Done
+        val key = when (type) {
+            ActionType.MEDIA_NEXT -> KeyEvent.KEYCODE_MEDIA_NEXT
+            ActionType.MUSIC_PLAY -> KeyEvent.KEYCODE_MEDIA_PLAY
+            else -> KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
+        }
+        audio.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, key))
+        audio.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, key))
+        if (type == ActionType.MEDIA_NEXT) return StepResult.Done
+        // 回数で待つ。端末の時計が進まない検証環境でも、ここで無限に回り続けない
+        var active = audio.isMusicActive
+        var tries = 0
+        while (active == before && tries < 15) {
+            delay(100)
+            active = audio.isMusicActive
+            tries++
+        }
+        return when (type) {
+            ActionType.MUSIC_PLAY -> if (active) StepResult.Done else StepResult.Failed("再生できる音楽アプリがありません")
+            ActionType.MEDIA_PLAY_PAUSE -> if (active != before) StepResult.Done else StepResult.Failed("再生できる音楽アプリがありません")
+            else -> StepResult.Failed("端末で実行できませんでした")
+        }
+    }
+
     // TTSの初期化と発声の完了まで待ち、本当に声が出た時だけ true を返す（UX2-1）
     private fun speakAloud(context: Context, text: String): Boolean {
         var tts: TextToSpeech? = null
@@ -825,6 +868,40 @@ object Engine {
             false
         }
     }
+
+    // 20分のような長い待ちは、9分の実行枠の中で眠らない。続きはアラームで起こす
+    fun scheduleDeferredWait(context: Context, macro: Macro, resumeIndex: Int, seconds: Long, manual: Boolean, aiAnswer: String?) {
+        StateStore(context).saveResumeAi(macro.id, aiAnswer)
+        val intent = resumeIntent(context, macro.id)
+            .putExtra(EXTRA_MACRO_ID, macro.id)
+            .putExtra(EXTRA_RESUME, true)
+            .putExtra(EXTRA_RESUME_INDEX, resumeIndex)
+            .putExtra("identity", macro.executionIdentity())
+            .putExtra("manual", manual)
+        val pending = PendingIntent.getBroadcast(context, 1, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        val triggerAt = System.currentTimeMillis() + seconds * 1_000
+        val alarmManager = context.getSystemService(AlarmManager::class.java)
+        try {
+            if (canExactAlarm(context)) alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pending)
+            else alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pending)
+        } catch (_: SecurityException) {
+            alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pending)
+        }
+    }
+
+    fun cancelDeferredWait(context: Context, id: Long) {
+        val pending = PendingIntent.getBroadcast(
+            context, 1, resumeIntent(context, id), PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
+        )
+        if (pending != null) {
+            context.getSystemService(AlarmManager::class.java).cancel(pending)
+            pending.cancel()
+        }
+        StateStore(context).saveResumeAi(id, null)
+    }
+
+    private fun resumeIntent(context: Context, id: Long) =
+        Intent(context, AlarmReceiver::class.java).setData(Uri.parse("kikkake://resume/$id"))
 
     fun scheduleAlarm(context: Context, macro: Macro) {
         if (!macro.enabled || !macro.trigger.isScheduled) return
@@ -882,6 +959,8 @@ object Engine {
     }
 
     fun syncAlarm(context: Context, id: Long) {
+        // 編集やオフで、眠り中の「続き」を起こさない
+        cancelDeferredWait(context, id)
         MacroStore(context).update { all ->
             val current = all.find { it.id == id && it.enabled && it.trigger.isScheduled }
             if (current != null) {

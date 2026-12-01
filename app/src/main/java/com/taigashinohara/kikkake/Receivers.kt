@@ -17,6 +17,17 @@ class AlarmReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val id = intent.getLongExtra(Engine.EXTRA_MACRO_ID, -1L)
         if (id <= 0) return
+        if (intent.getBooleanExtra(Engine.EXTRA_RESUME, false)) {
+            val identity = intent.getStringExtra("identity") ?: return
+            val macro = MacroStore(context).load().find { it.id == id && it.enabled && it.executionIdentity() == identity } ?: return
+            MacroRunWorker.enqueue(
+                context,
+                macro,
+                resumeIndex = intent.getIntExtra(Engine.EXTRA_RESUME_INDEX, 0),
+                manual = intent.getBooleanExtra("manual", false)
+            )
+            return
+        }
         MacroStore(context).update { macros ->
             val macro = macros.find { it.id == id && it.enabled && it.trigger.isScheduled }
             if (macro != null && intent.getStringExtra(Engine.EXTRA_SCHEDULE) == macro.scheduleIdentity()) {
@@ -93,14 +104,24 @@ class MacroRunWorker(context: Context, params: WorkerParameters) : CoroutineWork
         val identity = inputData.getString("identity")
         val macro = MacroStore(applicationContext).load().find { it.id == id && it.enabled }
         if (macro == null || identity != macro.executionIdentity()) return@withContext Result.success()
-        Engine.execute(applicationContext, macro)
+        Engine.execute(
+            applicationContext,
+            macro,
+            startIndex = inputData.getInt(Engine.EXTRA_RESUME_INDEX, 0),
+            manual = inputData.getBoolean("manual", false)
+        )
         Result.success()
     }
 
     companion object {
-        fun enqueue(context: Context, macro: Macro) {
+        fun enqueue(context: Context, macro: Macro, resumeIndex: Int = 0, manual: Boolean = false) {
             val request = OneTimeWorkRequestBuilder<MacroRunWorker>()
-                .setInputData(workDataOf(Engine.EXTRA_MACRO_ID to macro.id, "identity" to macro.executionIdentity()))
+                .setInputData(workDataOf(
+                    Engine.EXTRA_MACRO_ID to macro.id,
+                    "identity" to macro.executionIdentity(),
+                    Engine.EXTRA_RESUME_INDEX to resumeIndex,
+                    "manual" to manual
+                ))
                 .build()
             WorkManager.getInstance(context).enqueue(request)
         }

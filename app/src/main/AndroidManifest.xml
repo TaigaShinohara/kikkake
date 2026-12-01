@@ -43,7 +43,7 @@
             android:exported="false"
             android:foregroundServiceType="specialUse|location">
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="User-enabled monitoring for charging, wired headphones, Wi-Fi and app transitions that trigger saved automations" />
+                android:value="User-enabled monitoring for charging, headphones, Wi-Fi, battery, location, app transitions, power-save, airplane mode and focus mode that trigger saved automations" />
         </service>
         <receiver android:name=".AirplaneReceiver" android:exported="false">
             <intent-filter><action android:name="android.intent.action.AIRPLANE_MODE" /></intent-filter>

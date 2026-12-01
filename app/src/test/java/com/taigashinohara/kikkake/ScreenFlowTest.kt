@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasScrollAction
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.performTextReplacement
@@ -225,5 +226,29 @@ class ScreenFlowTest {
         rule.onNodeWithText("夜の静かモード").performScrollTo().assertIsDisplayed()
         // 追加直後のタイルには「今すぐ試す」が出ていること（C-4）
         rule.onNodeWithText("今すぐ試す", substring = true).performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun wizardSaveOfCommandAsksBeforeKeepingIt() {
+        setApp(onboardingDone = true, withMacros = false)
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        rule.onNodeWithText("マイセット", substring = true).performClick()
+        rule.onNodeWithText("＋ つくる").performClick()
+        rule.onNodeWithText("次へ").performClick()
+        rule.onNodeWithText("外す").performScrollTo().performClick()
+        rule.onNodeWithText("上級者向け（タップで開く）").performScrollTo().performClick()
+        rule.onNodeWithText("コマンド実行", substring = true).performScrollTo().performClick()
+        rule.onNode(hasSetTextAction()).performScrollTo().performTextReplacement("echo hi")
+        rule.onNodeWithText("次へ").performClick()
+        rule.onNodeWithText("保存する").performClick()
+        rule.onNodeWithText("この動作を保存しますか？").assertIsDisplayed()
+        rule.onNodeWithText("やめる").performClick()
+        org.junit.Assert.assertTrue(MacroStore(ctx).load().isEmpty())
+        rule.onNodeWithText("保存する").assertIsDisplayed()
+        rule.onNodeWithText("保存する").performClick()
+        rule.onNodeWithText("確認して保存").performClick()
+        val saved = MacroStore(ctx).load().single()
+        org.junit.Assert.assertTrue(saved.enabled)
+        org.junit.Assert.assertTrue(saved.actions.any { it.type == ActionType.COMMAND_RUN && it.param == "echo hi" })
     }
 }
