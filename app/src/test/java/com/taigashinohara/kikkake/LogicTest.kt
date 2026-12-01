@@ -76,7 +76,7 @@ class LogicTest {
         // タイル要約は「きっかけ → 最初の動作 ほかN件」だけ。動作の文面（薬を飲む等）は出さない
         val m = Macro(1, "test", TriggerType.CHARGING_START, "", listOf(ActionItem(ActionType.NOTIFICATION, "薬を飲む"), ActionItem(ActionType.VIBRATE), ActionItem(ActionType.FLASHLIGHT)), ConstraintType.NONE)
         val s = Logic.tileSummary(m)
-        assertTrue(s.contains("充電開始")); assertTrue(s.contains("通知を出す")); assertTrue(s.contains("ほか2件"))
+        assertTrue(s.contains("充電開始")); assertTrue(s.contains("通知を出す")); assertTrue(s.contains("＋2"))
         assertFalse(s.contains("薬を飲む"))
     }
     @Test fun summary_includesMessageParam() {
@@ -213,11 +213,26 @@ class LogicTest {
         val apps = (1..201).map { AppEntry("アプリ$it", "pkg$it") }
         assertEquals(200, Logic.visibleApps(apps, "").size)
         assertEquals("pkg201", Logic.visibleApps(apps, "アプリ201").single().pkg)
-        assertEquals("Webに送るは https だけ使えます。", configurationError(TriggerType.NFC, "", listOf(ActionItem(ActionType.WEB_REQUEST, "http://example.com"))))
-        assertNull(configurationError(TriggerType.NFC, "", listOf(ActionItem(ActionType.WEB_REQUEST, "https://example.com"))))
+        assertEquals("Webに送るは https だけ使えます。", configurationError(TriggerType.HEADSET, "", listOf(ActionItem(ActionType.WEB_REQUEST, "http://example.com"))))
+        assertNull(configurationError(TriggerType.HEADSET, "", listOf(ActionItem(ActionType.WEB_REQUEST, "https://example.com"))))
         val place = Macro(1, "家", TriggerType.LOCATION, "arrive@1,2", listOf(ActionItem(ActionType.NOTIFICATION)))
         val perms = Engine.PermState(notif = true, dnd = true, write = true, exact = true, usage = true, location = true, calendar = true, bt = true, notiflisten = true, locationAlways = false)
         assertTrue("location_always" in missingPermKeys(listOf(place), perms))
+        assertTrue(Logic.cableUnplugged(1 or 2))
+        assertTrue(Logic.cableUnplugged(2))
+        assertFalse(Logic.cableUnplugged(4))
+        assertFalse(Logic.cableUnplugged(0))
+        assertFalse(Logic.nfcMatches("", "ABCD"))
+        assertTrue(Logic.nfcMatches("abcd", "ABCD"))
+        assertFalse(Logic.nfcMatches("AAAA", "ABCD"))
+        assertEquals("NFCタグをかざして覚えてください。", configurationError(TriggerType.NFC, "", listOf(ActionItem(ActionType.NOTIFICATION))))
+        assertTrue(helpTriggerExamples().first().startsWith(TriggerType.CHARGING_START.icon))
+        assertTrue(helpActionExamples()[0].startsWith(ActionType.NOTIFICATION.icon))
+        assertTrue(helpActionExamples()[1].startsWith(ActionType.SPEAK.icon))
+        assertFalse(helpActionExamples()[0].startsWith("🔔"))
+        val batteryTile = Logic.tileSummary(Macro(2, "満充電", TriggerType.BATTERY_RISES, "100%", listOf(ActionItem(ActionType.RING, "ほめ言葉"))))
+        assertFalse(batteryTile.contains("100%"))
+        assertFalse(batteryTile.contains("ほめ言葉"))
     }
 
     @Test fun dayStrip_fallbackWording() {
