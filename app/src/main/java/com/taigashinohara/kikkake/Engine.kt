@@ -81,6 +81,9 @@ object Engine {
     fun hasLocationPermission(context: Context): Boolean =
         ContextCompat.checkSelfPermission(context, android.Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
 
+    fun hasBackgroundLocation(context: Context): Boolean = Build.VERSION.SDK_INT < 29 ||
+        ContextCompat.checkSelfPermission(context, android.Manifest.permission.ACCESS_BACKGROUND_LOCATION) == PackageManager.PERMISSION_GRANTED
+
     fun hasBluetoothPermission(context: Context): Boolean {
         if (Build.VERSION.SDK_INT < 31) return true
         return ContextCompat.checkSelfPermission(context, android.Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
@@ -94,7 +97,7 @@ object Engine {
     data class PermState(
         val notif: Boolean, val dnd: Boolean, val write: Boolean, val exact: Boolean,
         val usage: Boolean, val location: Boolean, val calendar: Boolean, val bt: Boolean, val notiflisten: Boolean,
-        val monitoring: Boolean = true
+        val monitoring: Boolean = true, val locationAlways: Boolean = true
     )
 
     fun snapshotPermState(context: Context): PermState = PermState(
@@ -104,6 +107,7 @@ object Engine {
         exact = canExactAlarm(context),
         usage = hasUsageAccess(context),
         location = hasLocationPermission(context),
+        locationAlways = hasBackgroundLocation(context),
         calendar = hasCalendarPermission(context),
         bt = hasBluetoothPermission(context),
         notiflisten = isNotificationListenerEnabled(context),
@@ -549,13 +553,22 @@ object Engine {
         ActionType.NOTIFICATION -> postResult(postNotify(context, macro, item.param.ifBlank { "「${macro.name}」を実行しました" }))
         ActionType.VOLUME_UP, ActionType.VOLUME_DOWN -> {
             val audio = context.getSystemService(AudioManager::class.java)
-            val volume = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
-            audio.setStreamVolume(AudioManager.STREAM_MUSIC, (volume * if (item.type == ActionType.VOLUME_UP) 0.7 else 0.2).toInt(), 0)
+            val max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+            val current = audio.getStreamVolume(AudioManager.STREAM_MUSIC)
+            val next = Logic.adjustedVolume(current, max, item.type == ActionType.VOLUME_UP)
+            audio.setStreamVolume(AudioManager.STREAM_MUSIC, next, 0)
             StepResult.Done
         }
         ActionType.BRIGHTNESS_UP, ActionType.BRIGHTNESS_DOWN -> writeSettings(context) {
-            Settings.System.putInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS_MODE, Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL) &&
-                Settings.System.putInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS, if (item.type == ActionType.BRIGHTNESS_UP) 140 else 30)
+            val resolver = context.contentResolver
+            val state = StateStore(context)
+            val current = Settings.System.getInt(resolver, Settings.System.SCREEN_BRIGHTNESS, 140)
+            val restore = item.type == ActionType.BRIGHTNESS_UP
+            if (!restore && state.brightnessPrev < 0) state.brightnessPrev = current
+            val value = if (restore) Logic.restoredBrightness(state.brightnessPrev) else 30
+            if (restore) state.brightnessPrev = -1
+            Settings.System.putInt(resolver, Settings.System.SCREEN_BRIGHTNESS_MODE, Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL) &&
+                Settings.System.putInt(resolver, Settings.System.SCREEN_BRIGHTNESS, value)
         }
         ActionType.ROTATE_OFF, ActionType.ROTATE_ON -> writeSettings(context) {
             Settings.System.putInt(context.contentResolver, Settings.System.ACCELEROMETER_ROTATION, if (item.type == ActionType.ROTATE_ON) 1 else 0)
@@ -614,6 +627,11 @@ object Engine {
             val tone = RingtoneManager.getRingtone(context, RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION))
             if (tone == null) StepResult.Failed("通知音が設定されていません")
             else {
+                // 鳴っているあいだ参照を残す。すぐ手放すと、端末によっては音が途中で消える
+                synchronized(playingTones) {
+                    playingTones.removeAll { !it.isPlaying }
+                    playingTones.add(tone)
+                }
                 tone.play()
                 StepResult.Done
             }
@@ -680,9 +698,13 @@ object Engine {
             }
         }
         ActionType.WEB_REQUEST -> {
-            if (webUri(item.param) == null) StepResult.Failed("送信先URLを設定してください")
-            else if (sendWebRequest(item.param)) StepResult.Done
-            else StepResult.Failed("送信先に接続できないか、応答がエラーでした")
+            val raw = item.param.trim()
+            when {
+                raw.startsWith("http://", ignoreCase = true) -> StepResult.Failed("http ではなく https のURLを指定してください")
+                webUri(raw) == null -> StepResult.Failed("送信先URLを設定してください")
+                sendWebRequest(raw) -> StepResult.Done
+                else -> StepResult.Failed("送信先に接続できないか、応答がエラーでした")
+            }
         }
         ActionType.AI_ASK -> {
             when {
@@ -714,6 +736,7 @@ object Engine {
         ActionType.REPEAT -> StepResult.Failed("繰り返す動作がありません")
     }
 
+    private val playingTones = mutableListOf<android.media.Ringtone>()
     private val memoLock = Any()
 
     private inline fun writeSettings(context: Context, write: () -> Boolean): StepResult = when {
@@ -729,7 +752,7 @@ object Engine {
         val value = input.trim()
         if (value.isBlank()) return null
         val uri = Uri.parse(if ("://" in value) value else "https://$value")
-        return uri.takeIf { it.scheme in setOf("https", "http") && !it.host.isNullOrBlank() }
+        return uri.takeIf { it.scheme == "https" && !it.host.isNullOrBlank() }
     }
 
     private suspend fun openActivity(context: Context, macro: Macro, label: String, intent: Intent, manual: Boolean): StepResult {
@@ -788,7 +811,6 @@ object Engine {
 
     // ライトの実際の状態を読む（コールバック登録直後に現在の状態が通知される仕組みを使う）
     private fun currentTorchOn(cm: CameraManager, cameraId: String, fallback: Boolean): Boolean {
-        if (Build.VERSION.SDK_INT < 33) return fallback
         var result = fallback
         val latch = CountDownLatch(1)
         val cb = object : CameraManager.TorchCallback() {
@@ -859,7 +881,9 @@ object Engine {
                 override fun onError(utteranceId: String?, errorCode: Int) { doneLatch.countDown() }
             })
             if (engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, "kikkake-tts") != TextToSpeech.SUCCESS) { engine.shutdown(); return false }
-            val finished = doneLatch.await(6, TimeUnit.SECONDS)
+            // 文字数に合わせて待つ。6秒で切ると、少し長い文が途中で止まり失敗になる
+            val waitSeconds = (text.length / 4).coerceIn(15, 90).toLong()
+            val finished = doneLatch.await(waitSeconds, TimeUnit.SECONDS)
             val ok = finished && speakOk
             engine.shutdown()
             ok
@@ -1019,6 +1043,13 @@ object Engine {
         MacroStore(context).load().filter { it.enabled && it.trigger == type && (it.triggerParam == want || it.triggerParam.isBlank()) }.forEach { MacroRunWorker.enqueue(context, it) }
     }
 
+    fun enqueueWifi(context: Context, ssid: String?, includeUnfiltered: Boolean) {
+        MacroStore(context).load().filter {
+            it.enabled && it.trigger == TriggerType.WIFI_CONNECTED &&
+                if (it.triggerParam.isBlank()) includeUnfiltered else Logic.wifiNameMatches(it.triggerParam, ssid)
+        }.forEach { MacroRunWorker.enqueue(context, it) }
+    }
+
     fun onBluetoothConnected(context: Context, address: String?) {
         MacroStore(context).load().filter {
             it.enabled && it.trigger == TriggerType.BLUETOOTH && (it.triggerParam.isBlank() || it.triggerParam == address)
@@ -1050,7 +1081,7 @@ object Engine {
 
     fun checkLocations(context: Context, location: android.location.Location) {
         if (!location.hasAccuracy() || location.accuracy > 100f ||
-            android.os.SystemClock.elapsedRealtimeNanos() - location.elapsedRealtimeNanos > TimeUnit.MINUTES.toNanos(1)) return
+            android.os.SystemClock.elapsedRealtimeNanos() - location.elapsedRealtimeNanos > TimeUnit.MINUTES.toNanos(20)) return
         val targets = MacroStore(context).load().filter { it.enabled && it.trigger == TriggerType.LOCATION }
         if (targets.isEmpty()) return
         val state = StateStore(context)
@@ -1079,11 +1110,18 @@ object Engine {
     }
 
     fun checkBattery(context: Context, previous: Int, level: Int) {
+        val state = StateStore(context)
+        if (level < 99) state.fullChargeLatched = false
+        val announceFull = Logic.batteryRisen(previous, level, 100) && !state.fullChargeLatched
+        if (announceFull) state.fullChargeLatched = true
         MacroStore(context).load().filter { it.enabled }.forEach { macro ->
             val threshold = macro.triggerParam.removeSuffix("%").trim().toIntOrNull()
             val crossed = when (macro.trigger) {
                 TriggerType.BATTERY_LOW -> Logic.batteryCrossed(previous, level, threshold ?: 20)
-                TriggerType.BATTERY_RISES -> Logic.batteryRisen(previous, level, threshold ?: 80)
+                TriggerType.BATTERY_RISES -> {
+                    val line = threshold ?: 80
+                    if (line >= 100) announceFull else Logic.batteryRisen(previous, level, line)
+                }
                 else -> false
             }
             if (crossed) MacroRunWorker.enqueue(context, macro)
@@ -1119,9 +1157,11 @@ object Engine {
             var foreground = state.lastFgPkg
             while (events.hasNextEvent()) {
                 events.getNextEvent(event)
+                // 画面を消しただけでは「閉じた」にしない。別のアプリが前面に出たときだけ移す
+                val resumed = if (Build.VERSION.SDK_INT >= 29) android.app.usage.UsageEvents.Event.ACTIVITY_RESUMED
+                    else android.app.usage.UsageEvents.Event.MOVE_TO_FOREGROUND
                 val next = when (event.eventType) {
-                    android.app.usage.UsageEvents.Event.ACTIVITY_RESUMED -> event.packageName.orEmpty()
-                    android.app.usage.UsageEvents.Event.SCREEN_NON_INTERACTIVE -> ""
+                    resumed -> event.packageName.orEmpty()
                     else -> continue
                 }
                 if (next == foreground) continue

@@ -24,6 +24,7 @@ private fun decodeRunLog(raw: String): List<RunEntry> = if (raw.startsWith("["))
 }
 
 class MacroStore(context: Context) {
+    private val appContext = context.applicationContext
     private val prefs = context.getSharedPreferences("macros", Context.MODE_PRIVATE)
 
     companion object {
@@ -32,15 +33,20 @@ class MacroStore(context: Context) {
         private val cacheLock = Any()
         private var cachedRaw: String? = null
         private var cachedList: List<Macro> = emptyList()
-    }
 
-    fun load(): List<Macro> = synchronized(cacheLock) {
-        val raw = prefs.getString("list", "[]") ?: "[]"
-        if (raw == cachedRaw) return@synchronized cachedList.toList()
-        val arr = JSONArray(raw)
-        val out = mutableListOf<Macro>()
-        for (i in 0 until arr.length()) {
-            val o = arr.getJSONObject(i)
+        // 壊れた1件は飛ばす。全体が読めないときも落とさず、空として返す。second は読み飛ばしがあったか
+        private fun parseMacroList(raw: String): Pair<List<Macro>, Boolean> {
+            val arr = JSONArray(raw)
+            val out = mutableListOf<Macro>()
+            var skipped = false
+            for (i in 0 until arr.length()) {
+                val macro = runCatching { decodeMacro(arr.getJSONObject(i)) }.getOrNull()
+                if (macro == null) skipped = true else out.add(macro)
+            }
+            return out to skipped
+        }
+
+        private fun decodeMacro(o: JSONObject): Macro {
             val actions = mutableListOf<ActionItem>()
             val aArr = o.optJSONArray("actions")
             if (aArr != null) {
@@ -49,26 +55,32 @@ class MacroStore(context: Context) {
                     actions.add(ActionItem(ActionType.valueOf(ao.getString("type")), ao.optString("param", "")))
                 }
             } else if (o.has("action")) {
-                // v0.2以前の単一アクション形式から移行
                 actions.add(ActionItem(ActionType.valueOf(o.getString("action")), o.optString("actionParam", "")))
             }
             if (actions.isEmpty()) actions.add(ActionItem(ActionType.NOTIFICATION))
-            out.add(
-                Macro(
-                    id = o.getLong("id"),
-                    name = o.getString("name"),
-                    trigger = TriggerType.valueOf(o.getString("trigger")),
-                    triggerParam = o.optString("param", ""),
-                    actions = actions.toList(),
-                    constraintType = ConstraintType.valueOf(o.optString("constraint", "NONE")),
-                    constraintParam = o.optString("constraintParam", ""),
-                    enabled = o.optBoolean("enabled", true),
-                    lastRunAt = o.optLong("lastRunAt", 0L)
-                )
+            return Macro(
+                id = o.getLong("id"),
+                name = o.getString("name"),
+                trigger = TriggerType.valueOf(o.getString("trigger")),
+                triggerParam = o.optString("param", ""),
+                actions = actions.toList(),
+                constraintType = ConstraintType.valueOf(o.optString("constraint", "NONE")),
+                constraintParam = o.optString("constraintParam", ""),
+                enabled = o.optBoolean("enabled", true),
+                lastRunAt = o.optLong("lastRunAt", 0L)
             )
         }
+    }
+
+    fun load(): List<Macro> = synchronized(cacheLock) {
+        val raw = prefs.getString("list", "[]") ?: "[]"
+        if (raw == cachedRaw) return@synchronized cachedList.toList()
+        val parsed = runCatching { parseMacroList(raw) }.getOrElse { emptyList<Macro>() to true }
         cachedRaw = raw
-        cachedList = out.toList()
+        cachedList = parsed.first
+        if (parsed.second) {
+            runCatching { StateStore(appContext).recordRun("自動化", "partial", "壊れていた自動化を読み飛ばしました") }
+        }
         cachedList.toList()
     }
 
@@ -185,17 +197,28 @@ class StateStore(context: Context) {
                 .putBoolean("trialDone", prefs.getBoolean("trialDone", prefs.getBoolean("onboardingDone", false)))
                 .putBoolean("dayFeedEnabled", prefs.getBoolean("dayFeedEnabled", false))
                 .putStringSet("bookmarks", prefs.getStringSet("bookmarks", emptySet()) ?: emptySet())
+                .putBoolean("deviceMonitoringEnabled", prefs.getBoolean("deviceMonitoringEnabled", false))
                 .putBoolean("settingsMigrated", true)
                 .apply()
         }
     }
+    // 復元される設定側に置く。以前は state にあり、バックアップから戻るとオフになっていた
     var deviceMonitoringEnabled: Boolean
-        get() = prefs.getBoolean("deviceMonitoringEnabled", false)
-        set(value) = prefs.edit().putBoolean("deviceMonitoringEnabled", value).apply()
+        get() = if (settings.contains("deviceMonitoringEnabled")) settings.getBoolean("deviceMonitoringEnabled", false)
+            else prefs.getBoolean("deviceMonitoringEnabled", false).also { settings.edit().putBoolean("deviceMonitoringEnabled", it).apply() }
+        set(value) = settings.edit().putBoolean("deviceMonitoringEnabled", value).apply()
     var alarmMode: Int
         get() = prefs.getInt("alarmMode", -1)
         set(value) = prefs.edit().putInt("alarmMode", value).apply()
 
+    // 100%のお知らせを、99%と100%の両方で続けて出さない
+    var fullChargeLatched: Boolean
+        get() = prefs.getBoolean("fullChargeLatched", false)
+        set(v) = prefs.edit().putBoolean("fullChargeLatched", v).apply()
+    // 明るさを下げる前の値。-1 は未保存
+    var brightnessPrev: Int
+        get() = prefs.getInt("brightnessPrev", -1)
+        set(v) = prefs.edit().putInt("brightnessPrev", v).apply()
     var torchOn: Boolean
         get() = prefs.getBoolean("torchOn", false)
         set(v) = prefs.edit().putBoolean("torchOn", v).apply()
@@ -210,7 +233,11 @@ class StateStore(context: Context) {
     fun observe(onChange: (String?) -> Unit): () -> Unit {
         val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key -> onChange(key) }
         prefs.registerOnSharedPreferenceChangeListener(listener)
-        return { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
+        settings.registerOnSharedPreferenceChangeListener(listener)
+        return {
+            prefs.unregisterOnSharedPreferenceChangeListener(listener)
+            settings.unregisterOnSharedPreferenceChangeListener(listener)
+        }
     }
 
     fun recordRun(name: String, status: String, detail: String) = synchronized(runLogLock) {

@@ -11,31 +11,46 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 
 class AlarmReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        val id = intent.getLongExtra(Engine.EXTRA_MACRO_ID, -1L)
-        if (id <= 0) return
-        if (intent.getBooleanExtra(Engine.EXTRA_RESUME, false)) {
-            val identity = intent.getStringExtra("identity") ?: return
-            val macro = MacroStore(context).load().find { it.id == id && it.enabled && it.executionIdentity() == identity } ?: return
-            MacroRunWorker.enqueue(
-                context,
-                macro,
-                resumeIndex = intent.getIntExtra(Engine.EXTRA_RESUME_INDEX, 0),
-                manual = intent.getBooleanExtra("manual", false)
-            )
-            return
-        }
-        MacroStore(context).update { macros ->
-            val macro = macros.find { it.id == id && it.enabled && it.trigger.isScheduled }
-            if (macro != null && intent.getStringExtra(Engine.EXTRA_SCHEDULE) == macro.scheduleIdentity()) {
-                // 翌回の予約は今回の処理に依存させない
-                Engine.scheduleAlarm(context, macro)
-                MacroRunWorker.enqueue(context, macro)
+        val pending = goAsync()
+        val app = context.applicationContext
+        Thread {
+            try { handle(app, intent) } finally { pending.finish() }
+        }.start()
+    }
+
+    companion object {
+        // 時刻のアラームはここで実行する。WorkManager に渡すと、省電力中に後回しになる
+        internal fun handle(context: Context, intent: Intent) {
+            val id = intent.getLongExtra(Engine.EXTRA_MACRO_ID, -1L)
+            if (id <= 0) return
+            if (intent.getBooleanExtra(Engine.EXTRA_RESUME, false)) {
+                val identity = intent.getStringExtra("identity") ?: return
+                val macro = MacroStore(context).load().find { it.id == id && it.enabled && it.executionIdentity() == identity } ?: return
+                runBlocking {
+                    Engine.execute(
+                        context, macro,
+                        startIndex = intent.getIntExtra(Engine.EXTRA_RESUME_INDEX, 0),
+                        manual = intent.getBooleanExtra("manual", false)
+                    )
+                }
+                return
             }
-            macros
+            var target: Macro? = null
+            MacroStore(context).update { macros ->
+                val macro = macros.find { it.id == id && it.enabled && it.trigger.isScheduled }
+                if (macro != null && intent.getStringExtra(Engine.EXTRA_SCHEDULE) == macro.scheduleIdentity()) {
+                    Engine.scheduleAlarm(context, macro)
+                    target = macro
+                }
+                macros
+            }
+            val macro = target ?: return
+            runBlocking { Engine.execute(context, macro) }
         }
     }
 }
@@ -63,11 +78,31 @@ class BluetoothReceiver : BroadcastReceiver() {
 }
 
 class KikkakeNotificationListener : android.service.notification.NotificationListenerService() {
+    private val seen = object : LinkedHashMap<String, Long>() {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Long>?) = size > 40
+    }
+
     override fun onNotificationPosted(sbn: android.service.notification.StatusBarNotification) {
+        val now = System.currentTimeMillis()
+        synchronized(seen) {
+            val last = seen[sbn.key]
+            if (last != null && now - last < 60_000) return
+            seen[sbn.key] = now
+        }
         val extras = sbn.notification.extras
         val title = extras.getCharSequence(android.app.Notification.EXTRA_TITLE)?.toString().orEmpty()
-        val text = extras.getCharSequence(android.app.Notification.EXTRA_TEXT)?.toString().orEmpty()
+        val text = notificationBody(extras)
         Engine.onNotificationPosted(applicationContext, sbn.packageName, title, text)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun notificationBody(extras: android.os.Bundle): String {
+        val plain = extras.getCharSequence(android.app.Notification.EXTRA_TEXT)?.toString().orEmpty()
+        val big = extras.getCharSequence(android.app.Notification.EXTRA_BIG_TEXT)?.toString().orEmpty()
+        val messages = extras.getParcelableArray(android.app.Notification.EXTRA_MESSAGES)
+            ?.mapNotNull { (it as? android.os.Bundle)?.getCharSequence("text")?.toString() }
+            .orEmpty()
+        return (listOf(plain, big) + messages).filter { it.isNotBlank() }.distinct().joinToString("\n")
     }
 }
 

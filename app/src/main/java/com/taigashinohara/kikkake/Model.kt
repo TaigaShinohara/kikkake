@@ -113,6 +113,9 @@ internal fun configurationError(trigger: TriggerType, param: String, actions: Li
         actions.first().type == ActionType.REPEAT -> "繰り返す動作を先に追加してください。"
         actions.any { it.type == ActionType.LAUNCH_APP && it.param.isBlank() } -> "起動するアプリを選んでください。"
         actions.any { it.type in requiredTextActions && it.param.isBlank() } -> "やることの入力欄を確認してください。"
+        actions.any { it.type == ActionType.WEB_REQUEST && it.param.trim().startsWith("http://", ignoreCase = true) } ->
+            "Webに送るは https だけ使えます。"
+        trigger == TriggerType.TIME && Logic.timeDaysOf(param)?.isEmpty() == true -> "曜日を1つ以上選んでください。"
         else -> null
     }
 }
@@ -179,8 +182,9 @@ object Logic {
         for (a in actions) {
             if (a.type == ActionType.REPEAT) {
                 val prev = out.lastOrNull() ?: continue
-                val n = when (a.param) { "2回" -> 2; "3回" -> 3; "5回" -> 5; else -> 2 }
-                repeat(n) { out.add(prev) }
+                // 「3回」は合計3回。元の1回を含めて数える
+                val total = when (a.param) { "2回" -> 2; "3回" -> 3; "5回" -> 5; else -> 2 }
+                repeat(total - 1) { out.add(prev) }
             } else out.add(a)
         }
         return out
@@ -245,7 +249,7 @@ object Logic {
     fun timeDaysOf(param: String): Set<Int>? {
         if (!param.contains("@")) return null
         val ds = param.substringAfter("@").mapNotNull { it.digitToIntOrNull() }.filter { it in 1..7 }.toSet()
-        return if (ds.isEmpty() || ds.size == 7) null else ds
+        return if (ds.size == 7) null else ds
     }
 
     fun daysLabel(days: Set<Int>): String {
@@ -255,7 +259,32 @@ object Logic {
         return days.sorted().joinToString("") { names[it] ?: "" }
     }
 
-    fun batteryRisen(prev: Int, now: Int, threshold: Int): Boolean = prev < threshold && now >= threshold
+    // 100%指定は、99%で止まる端末でも満充電として越えたことにする。100%ちょうども越えたことにする
+    fun batteryRisen(prev: Int, now: Int, threshold: Int): Boolean {
+        if (threshold >= 100) return (prev < 99 && now >= 99) || (prev < 100 && now >= 100)
+        return prev < threshold && now >= threshold
+    }
+
+    fun adjustedVolume(current: Int, max: Int, up: Boolean): Int {
+        val step = (max / 15).coerceAtLeast(1)
+        return if (up) (current + step).coerceAtMost(max) else (current - step).coerceAtLeast(0)
+    }
+
+    fun restoredBrightness(saved: Int): Int = saved.takeIf { it in 0..255 } ?: 140
+
+    // 空の指定はどのWi-Fiでも。名前があるときは、その名前だけ
+    fun wifiNameMatches(wanted: String, actual: String?): Boolean {
+        val name = wanted.trim().trim('"')
+        if (name.isEmpty()) return true
+        val now = actual?.trim()?.trim('"')?.takeIf { it.isNotEmpty() && it != "<unknown ssid>" } ?: return false
+        return name.equals(now, ignoreCase = true)
+    }
+
+    fun visibleApps(apps: List<AppEntry>, query: String): List<AppEntry> {
+        val q = query.trim()
+        return if (q.isEmpty()) apps.take(200)
+        else apps.filter { it.label.contains(q, ignoreCase = true) || it.pkg.contains(q, ignoreCase = true) }
+    }
 
     // 日の出・日の入りの時刻（その日の0時からの分数、現地時間）。NOAA近似式。計算できない場合は -1
     fun sunEventMinutes(lat: Double, lng: Double, dayOfYear: Int, tzOffsetMinutes: Int, sunrise: Boolean): Int {
@@ -366,7 +395,7 @@ object DayLogic {
 
 val Templates = listOf(
     Template("動画の休憩リマインダー", "見すぎストッパー", TriggerType.APP_LAUNCH, "com.google.android.youtube", listOf(ActionItem(ActionType.WAIT, "5分"), ActionItem(ActionType.VIBRATE), ActionItem(ActionType.SPEAK, "そろそろ休憩しよ。目を休めてね")), ConstraintType.NONE, "YouTubeを開いたあと、5分待って振動と声でひと休みを促します。", badge = "イチオシ", situations = setOf(Situation.QUICK), benefit = "YouTubeを開いたあと、休憩の合図が届く"),
-    Template("充電100%で声でお知らせ", "充電完了のお知らせ", TriggerType.BATTERY_RISES, "100%", listOf(ActionItem(ActionType.RING), ActionItem(ActionType.SPEAK, "充電が終わったよ。ケーブルを抜いてね")), ConstraintType.NONE, "挿しっぱなし防止。終わったら、声で呼ばれる。", situations = setOf(Situation.QUICK), benefit = "充電が終わったら、声で呼ばれる"),
+    Template("充電100%で声でお知らせ", "充電完了のお知らせ", TriggerType.BATTERY_RISES, "100%", listOf(ActionItem(ActionType.RING), ActionItem(ActionType.SPEAK, "充電が終わったよ。ケーブルを抜いてね")), ConstraintType.NONE, "挿しっぱなし防止。99%で止まる端末でも、満充電として声で呼ばれる。", situations = setOf(Situation.QUICK), benefit = "充電が終わったら、声で呼ばれる"),
     Template("22時に静かに", "夜の静かモード", TriggerType.TIME, "22:00", listOf(ActionItem(ActionType.SILENT), ActionItem(ActionType.BRIGHTNESS_DOWN)), ConstraintType.NONE, "夜中に通知音で起きる事故を、なくす。", situations = setOf(Situation.QUICK), benefit = "夜中に、通知音で起こされなくなる"),
     Template("朝の準備", "朝のお知らせ", TriggerType.TIME, "07:00", listOf(ActionItem(ActionType.VOLUME_UP), ActionItem(ActionType.NOTIFICATION)), ConstraintType.WEEKDAY, "平日の朝、音量を戻して通知でスタート。", situations = setOf(Situation.OUTING), benefit = "平日の朝、音量が戻って一日が始まる"),
     Template("電池を節約", "電池節約", TriggerType.BATTERY_LOW, "20%", listOf(ActionItem(ActionType.BRIGHTNESS_DOWN), ActionItem(ActionType.NOTIFICATION)), ConstraintType.NONE, "20%以下になったら明るさを下げて通知します。", situations = setOf(Situation.QUICK), benefit = "電池が少ないと、画面を暗くして知らせる"),
