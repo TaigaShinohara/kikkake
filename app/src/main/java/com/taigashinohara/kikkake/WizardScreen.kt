@@ -1,0 +1,503 @@
+package com.taigashinohara.kikkake
+
+import android.content.Context
+import android.content.Intent
+import android.nfc.NfcAdapter
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.util.LruCache
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.provider.Settings
+import android.view.HapticFeedbackConstants
+import android.view.View
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineBreak
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+@Composable
+fun AppPickerScreen(title: String, selected: String, onSelect: (String) -> Unit, onBack: () -> Unit) {
+    val context = LocalContext.current
+    val appsState = rememberApps()
+    val apps = appsState ?: emptyList()
+    var query by remember { mutableStateOf("") }
+    val shown = Logic.visibleApps(apps, query)
+    Column(Modifier.fillMaxSize().statusBarsPadding().padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("← もどる", color = Palette.Sky, fontWeight = FontWeight.Bold, modifier = Modifier.clickable { onBack() }.tapTarget().padding(horizontal = 8.dp))
+        }
+        Text(title, color = Palette.Ink, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+        OutlinedTextField(value = query, onValueChange = { query = it }, label = { Text("アプリをさがす") }, modifier = Modifier.fillMaxWidth(), singleLine = true, shape = RoundedCornerShape(24.dp), colors = OutlinedTextFieldDefaults.colors(focusedContainerColor = Palette.InputFace, unfocusedContainerColor = Palette.InputFace, focusedBorderColor = Palette.Pink, unfocusedBorderColor = Palette.Line, focusedLabelColor = Palette.InkSoft, unfocusedLabelColor = Palette.InkSoft, focusedTextColor = Palette.Ink, unfocusedTextColor = Palette.Ink))
+        if (query.isBlank() && apps.size > shown.size) Text("一覧は200件まで。続きは上の検索で探せるよ", color = Palette.InkSoft, fontSize = 13.sp)
+        LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(shown, key = { it.pkg }) { app ->
+                val sel = selected == app.pkg
+                val iconBmp = remember(app.pkg) {
+                    AppIconCache.get(app.pkg) ?: try {
+                        val d = context.packageManager.getApplicationIcon(app.pkg)
+                        val bmp = Bitmap.createBitmap(72, 72, Bitmap.Config.ARGB_8888)
+                        val canvas = Canvas(bmp)
+                        d.setBounds(0, 0, 72, 72); d.draw(canvas)
+                        bmp.asImageBitmap().also { AppIconCache.put(app.pkg, it) }
+                    } catch (e: Exception) { null }
+                }
+                Box(Modifier.fillMaxWidth().pressable { onSelect(app.pkg) }.glass(16, if (sel) Palette.PinkBg else Palette.GlassCard).padding(16.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        if (iconBmp != null) Image(iconBmp, contentDescription = null, modifier = Modifier.size(32.dp))
+                        Text(app.label, fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal, color = if (sel) Palette.Pink else Palette.Ink, fontSize = 15.sp)
+                    }
+                }
+            }
+        }
+        if (appsState == null) Text("読み込み中…", color = Palette.InkSoft, fontSize = 13.sp)
+        else if (apps.isEmpty()) Text("アプリ一覧が取得できませんでした", color = Palette.InkSoft, fontSize = 13.sp)
+        else if (shown.isEmpty()) Text("「$query」に合うアプリが見つかりませんでした", color = Palette.InkSoft, fontSize = 13.sp)
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun WizardScreen(
+    step: Int, triggerName: String, param: String, actions: List<ActionItem>, constraintName: String, name: String,
+    isEditing: Boolean, onTrigger: (String) -> Unit, onParam: (String) -> Unit, onActions: (List<ActionItem>) -> Unit,
+    constraintParam: String, onConstraintParam: (String) -> Unit, onOpenPicker: (String) -> Unit,
+    onConstraint: (String) -> Unit, onName: (String) -> Unit, onNext: () -> Unit, onBack: () -> Unit, onSave: () -> Unit,
+    onDelete: (() -> Unit)? = null,
+    onMessage: (String) -> Unit = {}
+) {
+    val context = LocalContext.current
+    val apps = rememberApps() ?: emptyList()
+    val bondedDevices = remember(triggerName) {
+        if (triggerName == TriggerType.BLUETOOTH.name) {
+            try {
+                @Suppress("DEPRECATION") val ad = android.bluetooth.BluetoothAdapter.getDefaultAdapter()
+                ad?.bondedDevices?.map { (it.name ?: "機器") to it.address } ?: emptyList()
+            } catch (e: Exception) { emptyList() }
+        } else emptyList()
+    }
+    var showAdvanced by rememberSaveable { mutableStateOf(false) }
+    val scroll = key(step) { rememberScrollState() }
+    val scope = rememberCoroutineScope()
+    val t = TriggerType.valueOf(triggerName)
+    val saveBlocked = configurationError(t, param, actions) != null
+    Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf("① きっかけ" to Palette.Pink, "② やること" to Palette.Orange, "③ 仕上げ" to Palette.Purple).forEachIndexed { idx, (label, color) ->
+                val active = idx + 1 == step
+                Box(Modifier.clip(RoundedCornerShape(999.dp)).background(if (active) solidBrush(color) else tintBrush(Palette.Line)).padding(horizontal = 12.dp, vertical = 8.dp)) {
+                    Text(label, color = if (active) Palette.OnSolid else Palette.InkSoft, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                }
+            }
+        }
+        Column(Modifier.weight(1f).verticalScroll(scroll), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            when (step) {
+                1 -> {
+                    Text("いつ動かす？", fontWeight = FontWeight.Bold, fontSize = 18.sp, color = Palette.Pink)
+                    TriggerGroups.forEach { g ->
+                        Text(g, fontWeight = FontWeight.Bold, fontSize = 14.sp, color = Palette.InkSoft)
+                        TriggerType.values().filter { it.group == g }.forEach { t ->
+                            val selected = triggerName == t.name
+                            Box(Modifier.fillMaxWidth().pressable { onTrigger(t.name) }.glass(20, if (selected) Palette.PinkBg else Palette.GlassCard).padding(16.dp)) {
+                                Column { Text("${t.icon} ${t.label}", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = if (selected) Palette.Pink else Palette.Ink); if (t.detail.isNotEmpty()) Text(t.detail, color = Palette.InkSoft, fontSize = 15.sp, lineHeight = 24.sp) }
+                            }
+                            if (selected) {
+                                TriggerDetailEditor(t, param, apps, bondedDevices, onParam, onOpenPicker, onMessage)
+                            }
+                        }
+                    }
+                }
+                2 -> {
+                    Text("やることを上から順に実行", fontWeight = FontWeight.Bold, fontSize = 18.sp, color = Palette.Orange)
+                    actions.forEachIndexed { index, item ->
+                        key(index, item.type) {
+                            Column(Modifier.fillMaxWidth().glass(20, Palette.OrangeBg).padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text("${item.type.icon} ${item.type.label}", color = Palette.Orange, fontWeight = FontWeight.Bold)
+                                if (item.type.detail.isNotEmpty()) Text(item.type.detail, color = Palette.InkSoft, fontSize = 14.sp)
+                                ActionDetailEditor(item, apps, onParam = { value ->
+                                    onActions(actions.mapIndexed { i, action -> if (i == index) action.copy(param = value) else action })
+                                }, onOpenPicker = { onOpenPicker("action:$index") })
+                                FlowRow {
+                                    if (index > 0) TextButton(onClick = { onActions(actions.moved(index, index - 1)) }) { Text("上へ") }
+                                    if (index < actions.lastIndex) TextButton(onClick = { onActions(actions.moved(index, index + 1)) }) { Text("下へ") }
+                                    TextButton(onClick = { onActions(actions.filterIndexed { i, _ -> i != index }) }) { Text("外す") }
+                                }
+                            }
+                        }
+                    }
+                    Text("やることを追加", fontWeight = FontWeight.Bold, color = Palette.Ink)
+                    ActionGroups.forEach { group ->
+                        if (group == "上級者向け") {
+                            Box(Modifier.fillMaxWidth().pressable { showAdvanced = !showAdvanced }.glass(20, Palette.GlassCard).padding(16.dp)) {
+                                Text(if (showAdvanced) "上級者向け（閉じる）" else "上級者向け（タップで開く）", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = Palette.Purple)
+                            }
+                            if (!showAdvanced) return@forEach
+                            Text("文の中の {date} {time} {weekday} {battery} は実行時の値に置き換わります。", color = Palette.InkSoft, fontSize = 13.sp)
+                        } else {
+                            Text(group, fontWeight = FontWeight.Bold, fontSize = 14.sp, color = Palette.InkSoft)
+                        }
+                        ActionType.entries.filter { it.group == group }.forEach { action ->
+                            Box(Modifier.fillMaxWidth().pressable {
+                                onActions(actions + ActionItem(action))
+                                scope.launch { scroll.animateScrollTo(0) }
+                            }.glass(20, Palette.GlassCard).padding(16.dp)) {
+                                Column {
+                                    Text("＋ ${action.icon} ${action.label}", fontWeight = FontWeight.Bold, color = Palette.Ink, fontSize = 15.sp)
+                                    if (action.detail.isNotEmpty()) Text(action.detail, color = Palette.InkSoft, fontSize = 14.sp)
+                                }
+                            }
+                        }
+                    }
+                }
+                else -> {
+                    Text("名前と条件", fontWeight = FontWeight.Bold, fontSize = 18.sp, color = Palette.Purple)
+                    OutlinedTextField(value = name, onValueChange = onName, label = { Text("名前（空なら自動でつきます）") }, modifier = Modifier.fillMaxWidth(), singleLine = true, shape = RoundedCornerShape(24.dp), colors = OutlinedTextFieldDefaults.colors(focusedContainerColor = Palette.InputFace, unfocusedContainerColor = Palette.InputFace, focusedBorderColor = Palette.Pink, unfocusedBorderColor = Palette.Line, focusedLabelColor = Palette.InkSoft, unfocusedLabelColor = Palette.InkSoft, focusedTextColor = Palette.Ink, unfocusedTextColor = Palette.Ink))
+                    Text("条件（任意）", color = Palette.Ink, fontWeight = FontWeight.Bold)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ConstraintType.values().forEach { c ->
+                            val selected = constraintName == c.name
+                            Chip(c.label, selected, Palette.Purple, onClick = { onConstraint(c.name) }, fontSize = 13.sp, maxLines = 1)
+                        }
+                    }
+                    Text("平日だけ＝月〜金／夜だけ＝21時〜朝6時", color = Palette.InkSoft, fontSize = 13.sp)
+                    if (constraintName == ConstraintType.BATTERY_ABOVE.name) {
+                        Text("何%以上で実行する？", color = Palette.Ink, fontWeight = FontWeight.Bold)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf("50", "80", "100").forEach { v ->
+                                val sel = (constraintParam.ifBlank { "50" }) == v
+                                Chip("${v}%", sel, Palette.Purple, onClick = { onConstraintParam(v) }, horizontal = 14.dp, fontSize = 13.sp)
+                            }
+                        }
+                    }
+                    Box(Modifier.fillMaxWidth().glass(20, Palette.GlassCard).padding(16.dp)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("できあがり", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = Palette.InkSoft)
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically, modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                                // プレビューには生のパラメータ文字列（sunset@35.6,… や曜日コード）を出さず、読める形に整形する（v2.13.0）
+                                val trigLabel = when (t) {
+                                    TriggerType.SUN_EVENT -> "${t.icon} " + if (param.startsWith("sunrise")) "日の出" else "日の入り"
+                                    TriggerType.TIME -> { val days = Logic.timeDaysOf(param); val dayStr = if (days != null && days.size < 7) "・" + days.sorted().joinToString("") { d -> listOf("", "日", "月", "火", "水", "木", "金", "土")[d] } else ""; "${t.icon} ${t.label}（${param.substringBefore("@")}$dayStr）" }
+                                    TriggerType.LOCATION -> "${t.icon} ${t.label}" + (param.split("@").getOrNull(2)?.takeIf { it.isNotBlank() }?.let { "（$it）" } ?: "")
+                                    TriggerType.APP_LAUNCH, TriggerType.APP_CLOSED -> "${t.icon} ${t.label}" + (apps.firstOrNull { it.pkg == param }?.label?.let { "（$it）" } ?: "")
+                                    TriggerType.NOTIFICATION_POSTED -> { val inner = listOf(apps.firstOrNull { it.pkg == param.substringBefore("|") }?.label ?: "", param.substringAfter("|", "")).filter { it.isNotBlank() }.joinToString("・"); "${t.icon} ${t.label}" + if (inner.isNotBlank()) "（$inner）" else "" }
+                                    else -> "${t.icon} ${t.label}" + if (param.isNotBlank()) "（$param）" else ""
+                                }
+                                Box(Modifier.clip(RoundedCornerShape(999.dp)).background(tintBrush(Palette.PinkBg)).padding(horizontal = 12.dp, vertical = 4.dp)) { Text(trigLabel, color = Palette.Pink, fontSize = 13.sp, fontWeight = FontWeight.Bold) }
+                                Text("→", color = Palette.InkSoft)
+                                actions.forEach { item ->
+                                    val actLabel = "${item.type.icon} " + (if (item.type == ActionType.LAUNCH_APP && item.param.isNotBlank()) "${item.type.label}（${apps.firstOrNull { it.pkg == item.param }?.label ?: item.param.substringAfterLast('.')}）" else item.type.label)
+                                    Box(Modifier.clip(RoundedCornerShape(999.dp)).background(tintBrush(Palette.OrangeBg)).padding(horizontal = 12.dp, vertical = 4.dp)) { Text(actLabel, color = Palette.Orange, fontSize = 13.sp, fontWeight = FontWeight.Bold) }
+                                }
+                                if (ConstraintType.valueOf(constraintName) != ConstraintType.NONE) {
+                                    Box(Modifier.clip(RoundedCornerShape(999.dp)).background(tintBrush(Palette.PurpleBg)).padding(horizontal = 12.dp, vertical = 4.dp)) { Text(ConstraintType.valueOf(constraintName).label, color = Palette.Purple, fontSize = 13.sp, fontWeight = FontWeight.Bold) }
+                                }
+                            }
+                        }
+                    }
+                    configurationError(t, param, actions)?.let { Text(it, color = Palette.Orange, fontSize = 15.sp, fontWeight = FontWeight.Bold) }
+                    if (isEditing && onDelete != null) {
+                        // 削除はタイルから外し、編集の中に畳んだ（危険な操作を主操作と並べない。v2.13.0）
+                        Text("この自動化を削除する", color = Palette.InkSoft, fontWeight = FontWeight.Bold, fontSize = 14.sp, modifier = Modifier.clickable { onDelete() }.tapTarget())
+                    }
+                }
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
+            OutlinedButton(onClick = onBack, shape = RoundedCornerShape(999.dp), modifier = Modifier.weight(1f)) { Text("もどる", fontSize = 15.sp, color = Palette.Pink) }
+            if (step < 3) PrimaryButton("次へ", modifier = Modifier.weight(1f)) { onNext() }
+            else PrimaryButton("保存する", modifier = Modifier.weight(1f), enabled = !saveBlocked) { onSave() }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun TriggerDetailEditor(
+    trigger: TriggerType,
+    param: String,
+    apps: List<AppEntry>,
+    bondedDevices: List<Pair<String, String>>,
+    onParam: (String) -> Unit,
+    onOpenPicker: (String) -> Unit,
+    onMessage: (String) -> Unit
+) {
+    val context = LocalContext.current
+    Column(Modifier.fillMaxWidth().padding(start = 8.dp, end = 4.dp, bottom = 4.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        when (trigger) {
+            TriggerType.TIME -> {
+                val timePart = param.substringBefore("@")
+                val tparts = timePart.split(":"); val curH = tparts.getOrNull(0)?.toIntOrNull() ?: 22; val curM = tparts.getOrNull(1)?.toIntOrNull() ?: 0
+                fun setTime(h: Int, m: Int) {
+                    val d = Logic.timeDaysOf(param)
+                    val suffix = when {
+                        d == null || d.size == 7 -> ""
+                        d.isEmpty() -> "@"
+                        else -> "@" + d.sorted().joinToString("")
+                    }
+                    onParam("%02d:%02d".format(h, m) + suffix)
+                }
+                val hourState = rememberLazyListState(initialFirstVisibleItemIndex = (curH - 1).coerceAtLeast(0))
+                val minState = rememberLazyListState(initialFirstVisibleItemIndex = ((curM / 5) - 1).coerceAtLeast(0))
+                Text("時刻：${"%02d:%02d".format(curH, curM)}", color = Palette.Ink, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                LazyRow(state = hourState, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items((0..23).toList()) { h ->
+                        Chip("${h}時", curH == h, Palette.Pink, onClick = { setTime(h, curM) }, horizontal = 12.dp, fontSize = 13.sp)
+                    }
+                }
+                LazyRow(state = minState, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items((0..55 step 5).toList()) { m ->
+                        Chip("${m}分", curM == m, Palette.Pink, onClick = { setTime(curH, m) }, horizontal = 12.dp, fontSize = 13.sp)
+                    }
+                }
+                Text(if (Logic.timeDaysOf(param)?.isEmpty() == true) "曜日を1つ以上選んでください。このままだと保存できません" else "曜日（全部オンなら毎日）", color = Palette.Ink, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(1 to "日", 2 to "月", 3 to "火", 4 to "水", 5 to "木", 6 to "金", 7 to "土").forEach { (d, label) ->
+                        val curSet = Logic.timeDaysOf(param) ?: setOf(1, 2, 3, 4, 5, 6, 7)
+                        val on = curSet.contains(d)
+                        Chip(label, on, Palette.Pink, horizontal = 11.dp, fontSize = 13.sp, onClick = {
+                            val ns = curSet.toMutableSet(); if (ns.contains(d)) ns.remove(d) else ns.add(d)
+                            val suffix = when {
+                                ns.isEmpty() -> "@"
+                                ns.size == 7 -> ""
+                                else -> "@" + ns.sorted().joinToString("")
+                            }
+                            onParam(timePart + suffix)
+                        })
+                    }
+                }
+            }
+            TriggerType.SUN_EVENT -> {
+                val mode = param.substringBefore("@"); val llPart = param.substringAfter("@", "")
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("sunrise" to "日の出", "sunset" to "日の入り").forEach { (v, label) ->
+                        Chip(label, mode == v, Palette.Pink, onClick = { onParam(v + if (llPart.isNotBlank()) "@$llPart" else "") })
+                    }
+                }
+                Box(Modifier.fillMaxWidth().pressable {
+                    val ll = Engine.lastKnownLatLng(context)
+                    if (ll != null) onParam("$mode@${ll.first},${ll.second}") else onMessage("位置が取れなかった。位置情報を許可してね")
+                }.glass(20, Palette.GlassCard).padding(16.dp)) {
+                    Text(if (llPart.isNotBlank()) "場所は設定済み（タップで更新）" else "今いる場所を使う（必須）", fontWeight = FontWeight.Bold, color = Palette.Pink, fontSize = 15.sp)
+                }
+                if (llPart.isBlank()) Text("場所が決まらないと、日の出・日の入りは計算できません", color = Palette.Orange, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+            }
+            TriggerType.LOCATION -> {
+                val lparts = param.split("@")
+                val mode = lparts.getOrNull(0) ?: "arrive"; val llPart = lparts.getOrNull(1) ?: ""; val placeName = lparts.getOrNull(2) ?: ""
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("arrive" to "着いたら", "leave" to "離れたら").forEach { (v, label) ->
+                        Chip(label, mode == v, Palette.Pink, onClick = { onParam("$v@$llPart@$placeName") })
+                    }
+                }
+                Box(Modifier.fillMaxWidth().pressable {
+                    val ll = Engine.lastKnownLatLng(context)
+                    if (ll != null) onParam("$mode@${ll.first},${ll.second}@$placeName") else onMessage("位置が取れなかった。位置情報を許可してね")
+                }.glass(20, Palette.GlassCard).padding(16.dp)) {
+                    Text(if (llPart.isNotBlank()) "場所は設定済み（タップで更新）" else "今いる場所を使う（必須）", fontWeight = FontWeight.Bold, color = Palette.Pink, fontSize = 15.sp)
+                }
+                OutlinedTextField(value = placeName, onValueChange = { onParam("$mode@$llPart@$it") }, label = { Text("場所の名前（例：家）") }, modifier = Modifier.fillMaxWidth(), singleLine = true, shape = RoundedCornerShape(24.dp), colors = OutlinedTextFieldDefaults.colors(focusedContainerColor = Palette.InputFace, unfocusedContainerColor = Palette.InputFace, focusedBorderColor = Palette.Pink, unfocusedBorderColor = Palette.Line, focusedLabelColor = Palette.Pink, unfocusedLabelColor = Palette.InkSoft, focusedTextColor = Palette.Ink, unfocusedTextColor = Palette.Ink))
+                if (llPart.isBlank()) Text("場所が決まらないと動きません", color = Palette.Orange, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                Text("バックグラウンド監視で検出します（半径200m）", color = Palette.InkSoft, fontSize = 13.sp)
+            }
+            TriggerType.BATTERY_LOW -> {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("10%", "20%", "30%", "50%").forEach { v ->
+                        Chip(v, param == v, Palette.Pink, onClick = { onParam(v) })
+                    }
+                }
+                Text("バックグラウンド監視が必要です", color = Palette.InkSoft, fontSize = 13.sp)
+            }
+            TriggerType.BATTERY_RISES -> {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("50%", "80%", "100%").forEach { v ->
+                        Chip(v, param == v, Palette.Pink, onClick = { onParam(v) })
+                    }
+                }
+                Text("バックグラウンド監視が必要です", color = Palette.InkSoft, fontSize = 13.sp)
+            }
+            TriggerType.WIFI_CONNECTED -> {
+                OutlinedTextField(value = param, onValueChange = onParam, label = { Text("家のWi-Fi名（空なら、どのWi-Fiでも）") }, modifier = Modifier.fillMaxWidth(), singleLine = true, shape = RoundedCornerShape(24.dp), colors = OutlinedTextFieldDefaults.colors(focusedContainerColor = Palette.InputFace, unfocusedContainerColor = Palette.InputFace, focusedBorderColor = Palette.Pink, unfocusedBorderColor = Palette.Line, focusedLabelColor = Palette.InkSoft, unfocusedLabelColor = Palette.InkSoft, focusedTextColor = Palette.Ink, unfocusedTextColor = Palette.Ink))
+                Text("Wi-Fiそのものにつながったときに動きます。ネットの本線がモバイルのままでも見ます。", color = Palette.InkSoft, fontSize = 13.sp)
+                Text("バックグラウンド監視が必要です", color = Palette.InkSoft, fontSize = 13.sp)
+            }
+            TriggerType.BLUETOOTH -> {
+                Text("つながったら動かす機器（選ばなければ全部）", color = Palette.Ink, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Chip("すべて", param.isBlank(), Palette.Pink, onClick = { onParam("") })
+                    bondedDevices.forEach { (devName, addr) ->
+                        Chip(devName, param == addr, Palette.Pink, onClick = { onParam(addr) })
+                    }
+                }
+                if (bondedDevices.isEmpty()) Text("機器の名前を出すには許可が要ります。保存後の案内で許可できます（「すべて」なら今でも動きます）", color = Palette.InkSoft, fontSize = 13.sp)
+            }
+            TriggerType.APP_LAUNCH, TriggerType.APP_CLOSED -> {
+                val selLabel = apps.firstOrNull { it.pkg == param }?.label
+                Box(Modifier.fillMaxWidth().pressable { onOpenPicker("trigger") }.glass(20, Palette.GlassCard).padding(16.dp)) {
+                    Text(if (selLabel != null) "対象のアプリ：$selLabel（タップで変更）" else "アプリを選ぶ（必須）", fontWeight = FontWeight.Bold, color = Palette.Pink, fontSize = 15.sp)
+                }
+                Text("バックグラウンド監視が必要です", color = Palette.InkSoft, fontSize = 13.sp)
+            }
+            TriggerType.NOTIFICATION_POSTED -> {
+                val npkg = param.substringBefore("|")
+                val selLabel = apps.firstOrNull { it.pkg == npkg }?.label
+                Box(Modifier.fillMaxWidth().pressable { onOpenPicker("trigger") }.glass(20, Palette.GlassCard).padding(16.dp)) {
+                    Text(if (selLabel != null) "対象のアプリ：$selLabel（タップで変更）" else "アプリを選ぶ（必須）", fontWeight = FontWeight.Bold, color = Palette.Pink, fontSize = 15.sp)
+                }
+                OutlinedTextField(value = param.substringAfter("|", ""), onValueChange = { onParam("$npkg|$it") }, label = { Text("キーワード（空なら全部の通知）") }, modifier = Modifier.fillMaxWidth(), singleLine = true, shape = RoundedCornerShape(24.dp), colors = OutlinedTextFieldDefaults.colors(focusedContainerColor = Palette.InputFace, unfocusedContainerColor = Palette.InputFace, focusedBorderColor = Palette.Pink, unfocusedBorderColor = Palette.Line, focusedLabelColor = Palette.Pink, unfocusedLabelColor = Palette.InkSoft, focusedTextColor = Palette.Ink, unfocusedTextColor = Palette.Ink))
+                Text("メール・メッセージ・お支払いの通知も、ここで拾えます", color = Palette.InkSoft, fontSize = 13.sp)
+            }
+            TriggerType.NFC -> {
+                val activity = context as? MainActivity
+                DisposableEffect(activity) {
+                    activity?.setNfcListener { id ->
+                        if (id.isBlank()) onMessage("このタグは識別できません")
+                        else {
+                            onParam(id)
+                            onMessage("このタグを覚えたよ")
+                        }
+                    }
+                    onDispose { activity?.setNfcListener(null) }
+                }
+                Text(if (param.isBlank()) "タグをかざして覚える（必須）" else "覚えたタグ：$param", color = Palette.Ink, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                Text("アプリを開いて、そのタグだけをかざしたときに動きます。別のタグでは動きません。", color = Palette.InkSoft, fontSize = 13.sp)
+            }
+            TriggerType.DND_STATE, TriggerType.POWER_SAVE, TriggerType.AIRPLANE -> {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("on" to "ONになったら", "off" to "OFFになったら").forEach { (v, label) ->
+                        Chip(label, param == v, Palette.Pink, onClick = { onParam(v) })
+                    }
+                }
+                Text("バックグラウンド監視が必要です", color = Palette.InkSoft, fontSize = 13.sp)
+            }
+            else -> {}
+        }
+    }
+}
+
+@Composable
+private fun ActionDetailEditor(item: ActionItem, apps: List<AppEntry>, onParam: (String) -> Unit, onOpenPicker: () -> Unit) {
+    val action = item.type
+    Column(Modifier.fillMaxWidth().padding(start = 8.dp, end = 4.dp, bottom = 4.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        when (action) {
+            ActionType.NOTIFICATION -> OutlinedTextField(value = item.param, onValueChange = onParam, label = { Text("通知の文（空なら「実行しました」）") }, modifier = Modifier.fillMaxWidth(), singleLine = true, shape = RoundedCornerShape(24.dp), colors = OutlinedTextFieldDefaults.colors(focusedContainerColor = Palette.InputFace, unfocusedContainerColor = Palette.InputFace, focusedBorderColor = Palette.Orange, unfocusedBorderColor = Palette.Line, focusedLabelColor = Palette.InkSoft, unfocusedLabelColor = Palette.InkSoft, focusedTextColor = Palette.Ink, unfocusedTextColor = Palette.Ink))
+            ActionType.SPEAK -> OutlinedTextField(value = item.param, onValueChange = onParam, label = { Text("読み上げる文（空なら「実行しました」）") }, modifier = Modifier.fillMaxWidth(), singleLine = true, shape = RoundedCornerShape(24.dp), colors = OutlinedTextFieldDefaults.colors(focusedContainerColor = Palette.InputFace, unfocusedContainerColor = Palette.InputFace, focusedBorderColor = Palette.Orange, unfocusedBorderColor = Palette.Line, focusedLabelColor = Palette.InkSoft, unfocusedLabelColor = Palette.InkSoft, focusedTextColor = Palette.Ink, unfocusedTextColor = Palette.Ink))
+            ActionType.LAUNCH_APP -> {
+                val selLabel = apps.firstOrNull { it.pkg == item.param }?.label
+                Box(Modifier.fillMaxWidth().pressable { onOpenPicker() }.glass(20, Palette.GlassCard).padding(16.dp)) {
+                    Text(if (selLabel != null) "起動するアプリ：$selLabel（タップで変更）" else "起動するアプリを選ぶ（必須）", fontWeight = FontWeight.Bold, color = Palette.Orange, fontSize = 15.sp)
+                }
+            }
+            ActionType.WALLPAPER -> {
+                Text("壁紙の色", color = Palette.Ink, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("黒", "白", "ピンク", "水色", "紫", "オレンジ").forEach { v ->
+                        val sel = item.param.ifBlank { "黒" } == v
+                        Chip(v, sel, Palette.Orange, onClick = { onParam(v) }, horizontal = 14.dp, fontSize = 13.sp)
+                    }
+                }
+            }
+            ActionType.REPEAT -> {
+                Text("繰り返す回数", color = Palette.Ink, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("2回", "3回", "5回").forEach { v ->
+                        val sel = item.param.ifBlank { "2回" } == v
+                        Chip(v, sel, Palette.Orange, onClick = { onParam(v) }, horizontal = 14.dp, fontSize = 13.sp)
+                    }
+                }
+            }
+            ActionType.WAIT -> {
+                Text("待つ長さ", color = Palette.Ink, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("10秒", "30秒", "1分", "5分").forEach { v ->
+                        val sel = item.param.ifBlank { "30秒" } == v
+                        Chip(v, sel, Palette.Orange, onClick = { onParam(v) }, horizontal = 14.dp, fontSize = 13.sp)
+                    }
+                }
+            }
+            else -> {
+                val fieldLabel = when (action) {
+                    ActionType.OPEN_URL -> "開くURL"
+                    ActionType.SHARE_TEXT -> "共有するテキスト"
+                    ActionType.SMS_COMPOSE -> "メッセージの本文"
+                    ActionType.CALENDAR_ADD -> "予定のタイトル"
+                    ActionType.MEMO_SAVE -> "保存するメモ"
+                    ActionType.CLIPBOARD_COPY -> "コピーするテキスト"
+                    ActionType.WEB_REQUEST -> "送るURL（https://…）"
+                    ActionType.AI_ASK -> "AIへの質問"
+                    ActionType.VIDEO_PLAY -> "動画のURL"
+                    ActionType.PLAYLIST_PLAY -> "プレイリストのURL"
+                    ActionType.WIDGET_SET -> "表示する文字"
+                    ActionType.COMMAND_RUN -> "コマンド"
+                    ActionType.JS_RUN -> "JavaScript"
+                    else -> null
+                }
+                if (fieldLabel != null) {
+                    OutlinedTextField(value = item.param, onValueChange = onParam, label = { Text(fieldLabel) }, modifier = Modifier.fillMaxWidth(), singleLine = true, shape = RoundedCornerShape(24.dp), colors = OutlinedTextFieldDefaults.colors(focusedContainerColor = Palette.InputFace, unfocusedContainerColor = Palette.InputFace, focusedBorderColor = Palette.Orange, unfocusedBorderColor = Palette.Line, focusedLabelColor = Palette.Orange, unfocusedLabelColor = Palette.InkSoft, focusedTextColor = Palette.Ink, unfocusedTextColor = Palette.Ink))
+                }
+            }
+        }
+    }
+}
