@@ -146,6 +146,30 @@ fun exportJson(list: List<Macro>): String {
     return arr.toString()
 }
 
+// 書き出す前の確認用：書き出した文に含まれる、他人に渡したくない種類の情報を挙げる（無ければ空）
+fun exportSensitiveKinds(list: List<Macro>): List<String> {
+    val kinds = linkedSetOf<String>()
+    list.forEach { m ->
+        val p = m.triggerParam
+        when (m.trigger) {
+            TriggerType.LOCATION, TriggerType.SUN_EVENT -> if (p.substringAfter("@", "").isNotBlank()) kinds += "場所（座標）"
+            TriggerType.WIFI_CONNECTED -> if (p.isNotBlank()) kinds += "Wi-Fi名"
+            TriggerType.BLUETOOTH -> if (p.isNotBlank()) kinds += "Bluetooth機器"
+            TriggerType.NOTIFICATION_POSTED -> if (p.substringAfter("|", "").isNotBlank()) kinds += "通知のキーワード"
+            else -> Unit
+        }
+        m.actions.filter { it.param.isNotBlank() }.forEach { a ->
+            when (a.type) {
+                ActionType.WEB_REQUEST, ActionType.OPEN_URL, ActionType.VIDEO_PLAY, ActionType.PLAYLIST_PLAY -> kinds += "URL（合言葉つきのURLも）"
+                ActionType.COMMAND_RUN, ActionType.JS_RUN -> kinds += "コマンド・スクリプト"
+                ActionType.SMS_COMPOSE -> kinds += "メッセージの宛先・文面"
+                else -> Unit
+            }
+        }
+    }
+    return kinds.toList()
+}
+
 fun importJson(raw: String): List<Macro>? {
     return try {
         require(raw.length <= 256_000)
