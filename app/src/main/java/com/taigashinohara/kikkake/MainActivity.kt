@@ -436,11 +436,6 @@ private fun DangerousActionExplanations(actions: List<ActionItem>) {
     }
 }
 
-private val actionListSaver = listSaver<List<ActionItem>, String>(
-    save = { list -> list.flatMap { listOf(it.type.name, it.param) } },
-    restore = { list -> list.chunked(2).map { ActionItem(ActionType.valueOf(it[0]), it[1]) } }
-)
-
 // 通知の出し方は Snackbar に統一する。どの画面でも出せるよう、ホストは画面の外側に1つだけ置く
 @Composable
 fun KikkakeApp() {
@@ -514,11 +509,7 @@ private fun KikkakeScreens(snackbarHost: SnackbarHostState) {
         }
     }
 
-    var editingId by rememberSaveable { mutableStateOf(-1L) }
-    var wTrigger by rememberSaveable { mutableStateOf(TriggerType.TIME.name) }
-    var wParam by rememberSaveable { mutableStateOf("22:00") }
-    var wActions by rememberSaveable(stateSaver = actionListSaver) { mutableStateOf(listOf(ActionItem(ActionType.NOTIFICATION))) }
-    var wConstraintParam by rememberSaveable { mutableStateOf("") }
+    val wizard = rememberSaveable(saver = WizardState.Saver) { WizardState() }
     var permGuide by remember { mutableStateOf<Macro?>(null) }
     var showExportConfirm by remember { mutableStateOf(false) }
     fun exportKinds() = exportSensitiveKinds(macros)
@@ -533,9 +524,6 @@ private fun KikkakeScreens(snackbarHost: SnackbarHostState) {
     var confirmWizard by remember { mutableStateOf<Macro?>(null) }
     var showAiSettings by remember { mutableStateOf(false) }
     var aiKeySet by remember { mutableStateOf(false) }
-    var wConstraint by rememberSaveable { mutableStateOf(ConstraintType.NONE.name) }
-    var wName by rememberSaveable { mutableStateOf("") }
-    var wStep by rememberSaveable { mutableIntStateOf(1) }
 
     fun afterMacroChange(id: Long) {
         Engine.syncAlarm(context, id)
@@ -548,16 +536,8 @@ private fun KikkakeScreens(snackbarHost: SnackbarHostState) {
         afterMacroChange(id)
     }
     fun startWizard(m: Macro?) {
-        if (m != null) {
-            editingId = m.id; wTrigger = m.trigger.name; wParam = m.triggerParam.ifBlank { if (m.trigger == TriggerType.TIME) "22:00" else "" }
-            wActions = m.actions
-            wConstraintParam = m.constraintParam
-            wConstraint = m.constraintType.name; wName = m.name
-        } else {
-            editingId = -1L; wTrigger = TriggerType.TIME.name; wParam = "22:00"
-            wActions = listOf(ActionItem(ActionType.NOTIFICATION)); wConstraint = ConstraintType.NONE.name; wConstraintParam = ""; wName = ""
-        }
-        wStep = 1; screen = "wizard"
+        wizard.begin(m)
+        screen = "wizard"
     }
 
     fun runTest(m: Macro) {
@@ -585,19 +565,7 @@ private fun KikkakeScreens(snackbarHost: SnackbarHostState) {
         }
     }
 
-    fun wizardDraft(): Macro {
-        val t = TriggerType.valueOf(wTrigger)
-        val items = wActions
-        val nm = wName.ifBlank { Logic.autoName(t, items) }
-        val constraint = ConstraintType.valueOf(wConstraint)
-        // 編集中に自動化が消えた（元に戻す・復元など）ときは、落ちずに新規として保存する
-        val current = if (editingId > 0) macros.firstOrNull { it.id == editingId } else null
-        return if (current != null) {
-            current.copy(name = nm, trigger = t, triggerParam = wParam, actions = items, constraintType = constraint, constraintParam = wConstraintParam)
-        } else {
-            Macro(id = System.currentTimeMillis(), name = nm, trigger = t, triggerParam = wParam, actions = items, constraintType = constraint, constraintParam = wConstraintParam, enabled = true)
-        }
-    }
+    fun wizardDraft(): Macro = wizard.toDraft(macros)
 
     fun addMacro(draft: Macro, message: String) {
         val (all, created) = store.add(listOf(draft))
@@ -616,9 +584,9 @@ private fun KikkakeScreens(snackbarHost: SnackbarHostState) {
     }
 
     fun persistWizard(draft: Macro) {
-        if (editingId > 0 && macros.any { it.id == editingId }) {
-            macros = store.update { list -> list.map { if (it.id == editingId) draft else it } }
-            afterMacroChange(editingId)
+        if (wizard.editingId > 0 && macros.any { it.id == wizard.editingId }) {
+            macros = store.update { list -> list.map { if (it.id == wizard.editingId) draft else it } }
+            afterMacroChange(wizard.editingId)
             if (draft.enabled && missingPermKeys(context, listOf(draft)).isNotEmpty()) permGuide = draft
             scope.launch { snackbarHost.showSnackbar("直したよ") }
         } else {
@@ -635,17 +603,17 @@ private fun KikkakeScreens(snackbarHost: SnackbarHostState) {
         AppPickerScreen(
             title = when {
                 !triggerSelection -> "どのアプリを起動する？"
-                wTrigger == TriggerType.APP_CLOSED.name -> "どのアプリを閉じたら？"
-                wTrigger == TriggerType.NOTIFICATION_POSTED.name -> "どのアプリの通知？"
+                wizard.trigger == TriggerType.APP_CLOSED.name -> "どのアプリを閉じたら？"
+                wizard.trigger == TriggerType.NOTIFICATION_POSTED.name -> "どのアプリの通知？"
                 else -> "どのアプリを開いたら？"
             },
-            selected = if (triggerSelection) wParam.substringBefore("|") else actionIndex?.let { wActions.getOrNull(it)?.param }.orEmpty(),
+            selected = if (triggerSelection) wizard.param.substringBefore("|") else actionIndex?.let { wizard.actions.getOrNull(it)?.param }.orEmpty(),
             onSelect = { pkg ->
                 if (triggerSelection) {
-                    val keyword = wParam.substringAfter("|", "")
-                    wParam = if (wTrigger == TriggerType.NOTIFICATION_POSTED.name && keyword.isNotBlank()) "$pkg|$keyword" else pkg
+                    val keyword = wizard.param.substringAfter("|", "")
+                    wizard.param = if (wizard.trigger == TriggerType.NOTIFICATION_POSTED.name && keyword.isNotBlank()) "$pkg|$keyword" else pkg
                 } else {
-                    wActions = wActions.mapIndexed { index, item -> if (index == actionIndex) item.copy(param = pkg) else item }
+                    wizard.actions = wizard.actions.mapIndexed { index, item -> if (index == actionIndex) item.copy(param = pkg) else item }
                 }
                 pickerTarget = ""
             },
@@ -655,20 +623,20 @@ private fun KikkakeScreens(snackbarHost: SnackbarHostState) {
     }
 
     if (screen == "wizard") {
-        BackHandler { if (wStep > 1) wStep-- else screen = "home" }
+        BackHandler { if (wizard.step > 1) wizard.step-- else screen = "home" }
         WizardScreen(
-            step = wStep, triggerName = wTrigger, param = wParam, actions = wActions,
-            constraintName = wConstraint, name = wName, isEditing = editingId > 0,
-            onTrigger = { wTrigger = it; wParam = when (it) { TriggerType.TIME.name -> "22:00"; TriggerType.BATTERY_LOW.name -> "20%"; TriggerType.BATTERY_RISES.name -> "80%"; TriggerType.SUN_EVENT.name -> "sunset"; TriggerType.LOCATION.name -> "arrive"; TriggerType.DND_STATE.name, TriggerType.POWER_SAVE.name, TriggerType.AIRPLANE.name -> "on"; else -> "" } },
-            onParam = { wParam = it },
-            onActions = { wActions = it },
-            constraintParam = wConstraintParam, onConstraintParam = { wConstraintParam = it },
+            step = wizard.step, triggerName = wizard.trigger, param = wizard.param, actions = wizard.actions,
+            constraintName = wizard.constraint, name = wizard.name, isEditing = wizard.editingId > 0,
+            onTrigger = { wizard.trigger = it; wizard.param = when (it) { TriggerType.TIME.name -> "22:00"; TriggerType.BATTERY_LOW.name -> "20%"; TriggerType.BATTERY_RISES.name -> "80%"; TriggerType.SUN_EVENT.name -> "sunset"; TriggerType.LOCATION.name -> "arrive"; TriggerType.DND_STATE.name, TriggerType.POWER_SAVE.name, TriggerType.AIRPLANE.name -> "on"; else -> "" } },
+            onParam = { wizard.param = it },
+            onActions = { wizard.actions = it },
+            constraintParam = wizard.constraintParam, onConstraintParam = { wizard.constraintParam = it },
             onOpenPicker = { pickerTarget = it },
-            onConstraint = { wConstraint = it }, onName = { wName = it },
+            onConstraint = { wizard.constraint = it }, onName = { wizard.name = it },
             onMessage = { text -> scope.launch { snackbarHost.showSnackbar(text) } },
-            onDelete = if (editingId > 0) { { val m = macros.find { it.id == editingId }; if (m != null) { deleteMacro(m); screen = "home" } } } else null,
-            onNext = { if (wStep < 3) wStep++ },
-            onBack = { if (wStep > 1) wStep-- else screen = "home" },
+            onDelete = if (wizard.editingId > 0) { { val m = macros.find { it.id == wizard.editingId }; if (m != null) { deleteMacro(m); screen = "home" } } } else null,
+            onNext = { if (wizard.step < 3) wizard.step++ },
+            onBack = { if (wizard.step > 1) wizard.step-- else screen = "home" },
             onSave = {
                 val draft = wizardDraft()
                 if (draft.enabled && draft.actions.any { it.type.needsActivationConfirmation }) confirmWizard = draft
