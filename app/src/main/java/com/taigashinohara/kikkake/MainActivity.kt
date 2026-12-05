@@ -12,7 +12,6 @@ import android.os.Bundle
 import android.provider.Settings
 import android.view.HapticFeedbackConstants
 import android.view.View
-import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -322,8 +321,19 @@ private val actionListSaver = listSaver<List<ActionItem>, String>(
     restore = { list -> list.chunked(2).map { ActionItem(ActionType.valueOf(it[0]), it[1]) } }
 )
 
+// 通知の出し方は Snackbar に統一する。どの画面でも出せるよう、ホストは画面の外側に1つだけ置く
 @Composable
 fun KikkakeApp() {
+    val snackbarHost = remember { SnackbarHostState() }
+    Box(Modifier.fillMaxSize()) {
+        KikkakeScreens(snackbarHost)
+        // 下の主ボタン（つくる・次へ）に重ならないよう少し上げる
+        SnackbarHost(snackbarHost, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 96.dp))
+    }
+}
+
+@Composable
+private fun KikkakeScreens(snackbarHost: SnackbarHostState) {
     val context = LocalContext.current
     val store = remember { MacroStore(context) }
     val stateStore = remember { StateStore(context) }
@@ -362,7 +372,6 @@ fun KikkakeApp() {
     var resumeTick by remember { mutableIntStateOf(0) }
     var highlightId by remember { mutableStateOf(-1L) }
     var pickerTarget by rememberSaveable { mutableStateOf("") }
-    val snackbarHost = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
 
@@ -497,7 +506,7 @@ fun KikkakeApp() {
             macros = store.update { list -> list.map { if (it.id == editingId) draft else it } }
             afterMacroChange(editingId)
             if (draft.enabled && missingPermKeys(context, listOf(draft)).isNotEmpty()) permGuide = draft
-            Toast.makeText(context, "直したよ", Toast.LENGTH_SHORT).show()
+            scope.launch { snackbarHost.showSnackbar("直したよ") }
         } else {
             addMacro(draft, "作れたよ！「${draft.name}」")
         }
@@ -542,6 +551,7 @@ fun KikkakeApp() {
             constraintParam = wConstraintParam, onConstraintParam = { wConstraintParam = it },
             onOpenPicker = { pickerTarget = it },
             onConstraint = { wConstraint = it }, onName = { wName = it },
+            onMessage = { text -> scope.launch { snackbarHost.showSnackbar(text) } },
             onDelete = if (editingId > 0) { { val m = macros.find { it.id == editingId }; if (m != null) { deleteMacro(m); screen = "home" } } } else null,
             onNext = { if (wStep < 3) wStep++ },
             onBack = { if (wStep > 1) wStep-- else screen = "home" },
@@ -681,7 +691,7 @@ fun KikkakeApp() {
     // テンプレを自分の自動化にする共通処理（フィード／ブックマーク画面で共用）
     val useTemplate: (Template) -> Unit = { t ->
         if (macros.any { it.name == t.macroName }) {
-            Toast.makeText(context, "「${t.macroName}」はもうあるよ", Toast.LENGTH_SHORT).show()
+            scope.launch { snackbarHost.showSnackbar("「${t.macroName}」はもうあるよ") }
         } else {
             val holdOff = (t.macroName == "帰宅モード" && t.trigger == TriggerType.WIFI_CONNECTED && t.param.isBlank()) ||
                 (t.macroName == "車の地図" && t.trigger == TriggerType.BLUETOOTH && t.param.isBlank()) ||
@@ -774,7 +784,6 @@ fun KikkakeApp() {
 
     Scaffold(
         containerColor = Color.Transparent,
-        snackbarHost = { SnackbarHost(snackbarHost) },
         floatingActionButton = {
             Box(Modifier.clip(RoundedCornerShape(999.dp)).background(solidBrush(Palette.Pink)).pressable { startWizard(null) }.padding(horizontal = 20.dp, vertical = 14.dp)) {
                 Text("＋ つくる", color = Palette.OnSolid, fontWeight = FontWeight.Bold, fontSize = 15.sp)
@@ -1570,7 +1579,8 @@ fun WizardScreen(
     isEditing: Boolean, onTrigger: (String) -> Unit, onParam: (String) -> Unit, onActions: (List<ActionItem>) -> Unit,
     constraintParam: String, onConstraintParam: (String) -> Unit, onOpenPicker: (String) -> Unit,
     onConstraint: (String) -> Unit, onName: (String) -> Unit, onNext: () -> Unit, onBack: () -> Unit, onSave: () -> Unit,
-    onDelete: (() -> Unit)? = null
+    onDelete: (() -> Unit)? = null,
+    onMessage: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
     val apps = rememberApps() ?: emptyList()
@@ -1608,7 +1618,7 @@ fun WizardScreen(
                                 Column { Text("${t.icon} ${t.label}", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = if (selected) Palette.Pink else Palette.Ink); if (t.detail.isNotEmpty()) Text(t.detail, color = Palette.InkSoft, fontSize = 15.sp, lineHeight = 24.sp) }
                             }
                             if (selected) {
-                                TriggerDetailEditor(t, param, apps, bondedDevices, onParam, onOpenPicker)
+                                TriggerDetailEditor(t, param, apps, bondedDevices, onParam, onOpenPicker, onMessage)
                             }
                         }
                     }
@@ -1724,7 +1734,8 @@ private fun TriggerDetailEditor(
     apps: List<AppEntry>,
     bondedDevices: List<Pair<String, String>>,
     onParam: (String) -> Unit,
-    onOpenPicker: (String) -> Unit
+    onOpenPicker: (String) -> Unit,
+    onMessage: (String) -> Unit
 ) {
     val context = LocalContext.current
     Column(Modifier.fillMaxWidth().padding(start = 8.dp, end = 4.dp, bottom = 4.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1780,7 +1791,7 @@ private fun TriggerDetailEditor(
                 }
                 Box(Modifier.fillMaxWidth().pressable {
                     val ll = Engine.lastKnownLatLng(context)
-                    if (ll != null) onParam("$mode@${ll.first},${ll.second}") else Toast.makeText(context, "位置が取れなかった。位置情報を許可してね", Toast.LENGTH_LONG).show()
+                    if (ll != null) onParam("$mode@${ll.first},${ll.second}") else onMessage("位置が取れなかった。位置情報を許可してね")
                 }.glass(20, Palette.GlassCard).padding(16.dp)) {
                     Text(if (llPart.isNotBlank()) "場所は設定済み（タップで更新）" else "今いる場所を使う（必須）", fontWeight = FontWeight.Bold, color = Palette.Pink, fontSize = 15.sp)
                 }
@@ -1796,7 +1807,7 @@ private fun TriggerDetailEditor(
                 }
                 Box(Modifier.fillMaxWidth().pressable {
                     val ll = Engine.lastKnownLatLng(context)
-                    if (ll != null) onParam("$mode@${ll.first},${ll.second}@$placeName") else Toast.makeText(context, "位置が取れなかった。位置情報を許可してね", Toast.LENGTH_LONG).show()
+                    if (ll != null) onParam("$mode@${ll.first},${ll.second}@$placeName") else onMessage("位置が取れなかった。位置情報を許可してね")
                 }.glass(20, Palette.GlassCard).padding(16.dp)) {
                     Text(if (llPart.isNotBlank()) "場所は設定済み（タップで更新）" else "今いる場所を使う（必須）", fontWeight = FontWeight.Bold, color = Palette.Pink, fontSize = 15.sp)
                 }
@@ -1855,10 +1866,10 @@ private fun TriggerDetailEditor(
                 val activity = context as? MainActivity
                 DisposableEffect(activity) {
                     activity?.setNfcListener { id ->
-                        if (id.isBlank()) Toast.makeText(context, "このタグは識別できません", Toast.LENGTH_SHORT).show()
+                        if (id.isBlank()) onMessage("このタグは識別できません")
                         else {
                             onParam(id)
-                            Toast.makeText(context, "このタグを覚えたよ", Toast.LENGTH_SHORT).show()
+                            onMessage("このタグを覚えたよ")
                         }
                     }
                     onDispose { activity?.setNfcListener(null) }
