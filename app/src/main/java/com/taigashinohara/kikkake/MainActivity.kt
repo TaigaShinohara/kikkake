@@ -261,7 +261,8 @@ fun loadInstalledApps(context: Context): List<AppEntry> {
             .map { it.activityInfo.packageName }
             .filter { it != context.packageName }
             .distinct()
-            .map { pkg -> AppEntry(pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString(), pkg) }
+            // 1件の取得失敗で一覧全体が空にならないよう、アプリごとに守る
+            .mapNotNull { pkg -> runCatching { AppEntry(pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString(), pkg) }.getOrNull() }
             .sortedBy { it.label }
     } catch (e: Exception) { emptyList() }
 }
@@ -439,8 +440,9 @@ fun KikkakeApp() {
         val items = wActions
         val nm = wName.ifBlank { Logic.autoName(t, items) }
         val constraint = ConstraintType.valueOf(wConstraint)
-        return if (editingId > 0) {
-            val current = macros.first { it.id == editingId }
+        // 編集中に自動化が消えた（元に戻す・復元など）ときは、落ちずに新規として保存する
+        val current = if (editingId > 0) macros.firstOrNull { it.id == editingId } else null
+        return if (current != null) {
             current.copy(name = nm, trigger = t, triggerParam = wParam, actions = items, constraintType = constraint, constraintParam = wConstraintParam)
         } else {
             Macro(id = System.currentTimeMillis(), name = nm, trigger = t, triggerParam = wParam, actions = items, constraintType = constraint, constraintParam = wConstraintParam, enabled = true)
@@ -464,7 +466,7 @@ fun KikkakeApp() {
     }
 
     fun persistWizard(draft: Macro) {
-        if (editingId > 0) {
+        if (editingId > 0 && macros.any { it.id == editingId }) {
             macros = store.update { list -> list.map { if (it.id == editingId) draft else it } }
             afterMacroChange(editingId)
             if (draft.enabled && missingPermKeys(context, listOf(draft)).isNotEmpty()) permGuide = draft
@@ -1706,14 +1708,14 @@ private fun TriggerDetailEditor(
                 LazyRow(state = hourState, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     items((0..23).toList()) { h ->
                         Box(Modifier.clip(RoundedCornerShape(999.dp)).background(if (curH == h) solidBrush(Palette.Pink) else tintBrush(Palette.Line)).clickable { setTime(h, curM) }.padding(horizontal = 12.dp, vertical = 8.dp)) {
-                            Text("${h}時", color = if (curH == h) Color.White else Palette.Ink, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                            Text("${h}時", color = if (curH == h) Palette.OnSolid else Palette.Ink, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                         }
                     }
                 }
                 LazyRow(state = minState, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     items((0..55 step 5).toList()) { m ->
                         Box(Modifier.clip(RoundedCornerShape(999.dp)).background(if (curM == m) solidBrush(Palette.Pink) else tintBrush(Palette.Line)).clickable { setTime(curH, m) }.padding(horizontal = 12.dp, vertical = 8.dp)) {
-                            Text("${m}分", color = if (curM == m) Color.White else Palette.Ink, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                            Text("${m}分", color = if (curM == m) Palette.OnSolid else Palette.Ink, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                         }
                     }
                 }
@@ -1730,7 +1732,7 @@ private fun TriggerDetailEditor(
                                 else -> "@" + ns.sorted().joinToString("")
                             }
                             onParam(timePart + suffix)
-                        }.padding(horizontal = 11.dp, vertical = 8.dp)) { Text(label, color = if (on) Color.White else Palette.Ink, fontWeight = FontWeight.Bold, fontSize = 13.sp) }
+                        }.padding(horizontal = 11.dp, vertical = 8.dp)) { Text(label, color = if (on) Palette.OnSolid else Palette.Ink, fontWeight = FontWeight.Bold, fontSize = 13.sp) }
                     }
                 }
             }
@@ -1738,7 +1740,7 @@ private fun TriggerDetailEditor(
                 val mode = param.substringBefore("@"); val llPart = param.substringAfter("@", "")
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf("sunrise" to "日の出", "sunset" to "日の入り").forEach { (v, label) ->
-                        Box(Modifier.clip(RoundedCornerShape(999.dp)).background(if (mode == v) solidBrush(Palette.Pink) else tintBrush(Palette.Line)).clickable { onParam(v + if (llPart.isNotBlank()) "@$llPart" else "") }.padding(horizontal = 16.dp, vertical = 8.dp)) { Text(label, color = if (mode == v) Color.White else Palette.Ink, fontWeight = FontWeight.Bold) }
+                        Box(Modifier.clip(RoundedCornerShape(999.dp)).background(if (mode == v) solidBrush(Palette.Pink) else tintBrush(Palette.Line)).clickable { onParam(v + if (llPart.isNotBlank()) "@$llPart" else "") }.padding(horizontal = 16.dp, vertical = 8.dp)) { Text(label, color = if (mode == v) Palette.OnSolid else Palette.Ink, fontWeight = FontWeight.Bold) }
                     }
                 }
                 Box(Modifier.fillMaxWidth().pressable {
@@ -1754,7 +1756,7 @@ private fun TriggerDetailEditor(
                 val mode = lparts.getOrNull(0) ?: "arrive"; val llPart = lparts.getOrNull(1) ?: ""; val placeName = lparts.getOrNull(2) ?: ""
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf("arrive" to "着いたら", "leave" to "離れたら").forEach { (v, label) ->
-                        Box(Modifier.clip(RoundedCornerShape(999.dp)).background(if (mode == v) solidBrush(Palette.Pink) else tintBrush(Palette.Line)).clickable { onParam("$v@$llPart@$placeName") }.padding(horizontal = 16.dp, vertical = 8.dp)) { Text(label, color = if (mode == v) Color.White else Palette.Ink, fontWeight = FontWeight.Bold) }
+                        Box(Modifier.clip(RoundedCornerShape(999.dp)).background(if (mode == v) solidBrush(Palette.Pink) else tintBrush(Palette.Line)).clickable { onParam("$v@$llPart@$placeName") }.padding(horizontal = 16.dp, vertical = 8.dp)) { Text(label, color = if (mode == v) Palette.OnSolid else Palette.Ink, fontWeight = FontWeight.Bold) }
                     }
                 }
                 Box(Modifier.fillMaxWidth().pressable {
@@ -1770,7 +1772,7 @@ private fun TriggerDetailEditor(
             TriggerType.BATTERY_LOW -> {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf("10%", "20%", "30%", "50%").forEach { v ->
-                        Box(Modifier.clip(RoundedCornerShape(999.dp)).background(if (param == v) solidBrush(Palette.Pink) else tintBrush(Palette.Line)).clickable { onParam(v) }.padding(horizontal = 16.dp, vertical = 8.dp)) { Text(v, color = if (param == v) Color.White else Palette.Ink, fontWeight = FontWeight.Bold) }
+                        Box(Modifier.clip(RoundedCornerShape(999.dp)).background(if (param == v) solidBrush(Palette.Pink) else tintBrush(Palette.Line)).clickable { onParam(v) }.padding(horizontal = 16.dp, vertical = 8.dp)) { Text(v, color = if (param == v) Palette.OnSolid else Palette.Ink, fontWeight = FontWeight.Bold) }
                     }
                 }
                 Text("バックグラウンド監視が必要です", color = Palette.InkSoft, fontSize = 13.sp)
@@ -1778,7 +1780,7 @@ private fun TriggerDetailEditor(
             TriggerType.BATTERY_RISES -> {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf("50%", "80%", "100%").forEach { v ->
-                        Box(Modifier.clip(RoundedCornerShape(999.dp)).background(if (param == v) solidBrush(Palette.Pink) else tintBrush(Palette.Line)).clickable { onParam(v) }.padding(horizontal = 16.dp, vertical = 8.dp)) { Text(v, color = if (param == v) Color.White else Palette.Ink, fontWeight = FontWeight.Bold) }
+                        Box(Modifier.clip(RoundedCornerShape(999.dp)).background(if (param == v) solidBrush(Palette.Pink) else tintBrush(Palette.Line)).clickable { onParam(v) }.padding(horizontal = 16.dp, vertical = 8.dp)) { Text(v, color = if (param == v) Palette.OnSolid else Palette.Ink, fontWeight = FontWeight.Bold) }
                     }
                 }
                 Text("バックグラウンド監視が必要です", color = Palette.InkSoft, fontSize = 13.sp)
@@ -1791,9 +1793,9 @@ private fun TriggerDetailEditor(
             TriggerType.BLUETOOTH -> {
                 Text("つながったら動かす機器（選ばなければ全部）", color = Palette.Ink, fontWeight = FontWeight.Bold, fontSize = 15.sp)
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Box(Modifier.clip(RoundedCornerShape(999.dp)).background(if (param.isBlank()) solidBrush(Palette.Pink) else tintBrush(Palette.Line)).clickable { onParam("") }.padding(horizontal = 16.dp, vertical = 8.dp)) { Text("すべて", color = if (param.isBlank()) Color.White else Palette.Ink, fontWeight = FontWeight.Bold) }
+                    Box(Modifier.clip(RoundedCornerShape(999.dp)).background(if (param.isBlank()) solidBrush(Palette.Pink) else tintBrush(Palette.Line)).clickable { onParam("") }.padding(horizontal = 16.dp, vertical = 8.dp)) { Text("すべて", color = if (param.isBlank()) Palette.OnSolid else Palette.Ink, fontWeight = FontWeight.Bold) }
                     bondedDevices.forEach { (devName, addr) ->
-                        Box(Modifier.clip(RoundedCornerShape(999.dp)).background(if (param == addr) solidBrush(Palette.Pink) else tintBrush(Palette.Line)).clickable { onParam(addr) }.padding(horizontal = 16.dp, vertical = 8.dp)) { Text(devName, color = if (param == addr) Color.White else Palette.Ink, fontWeight = FontWeight.Bold) }
+                        Box(Modifier.clip(RoundedCornerShape(999.dp)).background(if (param == addr) solidBrush(Palette.Pink) else tintBrush(Palette.Line)).clickable { onParam(addr) }.padding(horizontal = 16.dp, vertical = 8.dp)) { Text(devName, color = if (param == addr) Palette.OnSolid else Palette.Ink, fontWeight = FontWeight.Bold) }
                     }
                 }
                 if (bondedDevices.isEmpty()) Text("機器の名前を出すには許可が要ります。保存後の案内で許可できます（「すべて」なら今でも動きます）", color = Palette.InkSoft, fontSize = 13.sp)
@@ -1832,7 +1834,7 @@ private fun TriggerDetailEditor(
             TriggerType.DND_STATE, TriggerType.POWER_SAVE, TriggerType.AIRPLANE -> {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf("on" to "ONになったら", "off" to "OFFになったら").forEach { (v, label) ->
-                        Box(Modifier.clip(RoundedCornerShape(999.dp)).background(if (param == v) solidBrush(Palette.Pink) else tintBrush(Palette.Line)).clickable { onParam(v) }.padding(horizontal = 16.dp, vertical = 8.dp)) { Text(label, color = if (param == v) Color.White else Palette.Ink, fontWeight = FontWeight.Bold) }
+                        Box(Modifier.clip(RoundedCornerShape(999.dp)).background(if (param == v) solidBrush(Palette.Pink) else tintBrush(Palette.Line)).clickable { onParam(v) }.padding(horizontal = 16.dp, vertical = 8.dp)) { Text(label, color = if (param == v) Palette.OnSolid else Palette.Ink, fontWeight = FontWeight.Bold) }
                     }
                 }
                 Text("バックグラウンド監視が必要です", color = Palette.InkSoft, fontSize = 13.sp)
