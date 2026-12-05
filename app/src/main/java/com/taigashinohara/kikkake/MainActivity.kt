@@ -167,20 +167,32 @@ fun Modifier.pressable(enabled: Boolean = true, onClick: () -> Unit): Modifier {
         .clickable(interactionSource = interaction, indication = null, enabled = enabled, onClick = onClick)
 }
 
+// 押せる範囲を高さ48dp以上にする（見た目の部品は中央に置いたまま。指で外しにくくする）
+fun Modifier.tapTarget(): Modifier = this.heightIn(min = 48.dp).wrapContentHeight(Alignment.CenterVertically)
+
+@Composable
+fun TapTarget(onClick: () -> Unit, modifier: Modifier = Modifier, pressStyle: Boolean = false, content: @Composable BoxScope.() -> Unit) {
+    Box(
+        modifier.heightIn(min = 48.dp).let { if (pressStyle) it.pressable { onClick() } else it.clickable(role = Role.Button, onClick = onClick) },
+        contentAlignment = Alignment.Center,
+        content = content
+    )
+}
+
 // 選択チップ（選ぶ・切り替える丸い部品）。見た目と、支援機能に渡す役割・選択状態をここ1か所に集める
 @Composable
 fun Chip(
     label: String, selected: Boolean, accent: Color, onClick: () -> Unit,
     horizontal: Dp = 16.dp, fontSize: TextUnit = TextUnit.Unspecified, maxLines: Int = Int.MAX_VALUE
 ) {
-    Box(
-        Modifier.clip(RoundedCornerShape(999.dp))
-            .background(if (selected) solidBrush(accent) else tintBrush(Palette.Line))
-            .semantics { this.selected = selected }
-            .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = horizontal, vertical = 8.dp)
-    ) {
-        Text(label, color = if (selected) Palette.OnSolid else Palette.Ink, fontWeight = FontWeight.Bold, fontSize = fontSize, maxLines = maxLines)
+    TapTarget(onClick, Modifier.semantics { this.selected = selected }) {
+        Box(
+            Modifier.clip(RoundedCornerShape(999.dp))
+                .background(if (selected) solidBrush(accent) else tintBrush(Palette.Line))
+                .padding(horizontal = horizontal, vertical = 8.dp)
+        ) {
+            Text(label, color = if (selected) Palette.OnSolid else Palette.Ink, fontWeight = FontWeight.Bold, fontSize = fontSize, maxLines = maxLines)
+        }
     }
 }
 
@@ -793,19 +805,21 @@ private fun KikkakeScreens(snackbarHost: SnackbarHostState) {
         LazyColumn(state = listState, contentPadding = PaddingValues(bottom = 96.dp), modifier = Modifier.fillMaxSize().padding(pad).padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             item {
                 Spacer(Modifier.height(12.dp))
-                Text("← フィード", color = Palette.Sky, fontWeight = FontWeight.Bold, fontSize = 15.sp, modifier = Modifier.clickable { screen = "feed" }.padding(vertical = 6.dp))
+                Text("← フィード", color = Palette.Sky, fontWeight = FontWeight.Bold, fontSize = 15.sp, modifier = Modifier.clickable { screen = "feed" }.tapTarget())
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("マイセット", fontSize = 28.sp, fontWeight = FontWeight.Bold, color = Palette.Ink)
                     Spacer(Modifier.weight(1f))
                     // 設定関連はカスタマイズ画面へ集約（v2.12.0）
-                    Box(Modifier.clip(RoundedCornerShape(999.dp)).background(tintBrush(Palette.SkyBg)).clickable { screen = "customize" }.padding(horizontal = 14.dp, vertical = 9.dp)) {
+                    TapTarget(onClick = { screen = "customize" }) {
+Box(Modifier.clip(RoundedCornerShape(999.dp)).background(tintBrush(Palette.SkyBg)).padding(horizontal = 14.dp, vertical = 9.dp)) {
                         Text("カスタマイズ", color = Palette.Sky, fontWeight = FontWeight.Bold, fontSize = 14.sp, maxLines = 1, softWrap = false)
                     }
+}
                     Spacer(Modifier.width(4.dp))
-                    Text("使い方", color = Palette.Sky, fontWeight = FontWeight.Bold, fontSize = 15.sp, modifier = Modifier.clickable { screen = "help" }.padding(horizontal = 8.dp, vertical = 10.dp))
+                    Text("使い方", color = Palette.Sky, fontWeight = FontWeight.Bold, fontSize = 15.sp, modifier = Modifier.clickable { screen = "help" }.tapTarget().padding(horizontal = 8.dp))
                 }
                 // ブックマークはマイセットからも行けるように（v2.12.0）。印はカードと同じしおり
-                Row(Modifier.clickable { bookmarksReturn = "home"; screen = "bookmarks" }.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.clickable { bookmarksReturn = "home"; screen = "bookmarks" }.heightIn(min = 48.dp).padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                     BookmarkMark(bookmarks.isNotEmpty())
                     Spacer(Modifier.width(6.dp))
                     Text("ブックマーク" + if (bookmarks.isNotEmpty()) "（${bookmarks.size}）" else "", color = Palette.Sky, fontWeight = FontWeight.Bold, fontSize = 14.sp)
@@ -867,7 +881,7 @@ fun CustomizeScreen(
 ) {
     Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp)) {
         Spacer(Modifier.height(12.dp))
-        Text("← マイセット", color = Palette.Sky, fontWeight = FontWeight.Bold, fontSize = 15.sp, modifier = Modifier.clickable { onBack() }.padding(vertical = 6.dp))
+        Text("← マイセット", color = Palette.Sky, fontWeight = FontWeight.Bold, fontSize = 15.sp, modifier = Modifier.clickable { onBack() }.tapTarget())
         Text("カスタマイズ", fontSize = 28.sp, fontWeight = FontWeight.Bold, color = Palette.Ink)
         Spacer(Modifier.height(16.dp))
         Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -875,9 +889,11 @@ fun CustomizeScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("AIに聞く の設定", fontWeight = FontWeight.Bold, color = Palette.Ink, fontSize = 16.sp)
                     Text(if (aiKeySet) "APIキー：設定済み" else "APIキー：未設定", color = Palette.InkSoft, fontSize = 13.sp, lineHeight = 21.sp)
-                    Box(Modifier.clip(RoundedCornerShape(999.dp)).background(tintBrush(Palette.SkyBg)).pressable { onOpenAiSettings() }.padding(horizontal = 16.dp, vertical = 9.dp)) {
+                    TapTarget(onClick = { onOpenAiSettings() }, pressStyle = true) {
+Box(Modifier.clip(RoundedCornerShape(999.dp)).background(tintBrush(Palette.SkyBg)).padding(horizontal = 16.dp, vertical = 9.dp)) {
                         Text("設定する", color = Palette.Sky, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                     }
+}
                 }
             }
             Box(Modifier.fillMaxWidth().glass(20, Palette.GlassCard).padding(16.dp)) {
@@ -912,12 +928,16 @@ fun CustomizeScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("データの管理", fontWeight = FontWeight.Bold, color = Palette.Ink, fontSize = 16.sp)
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Box(Modifier.clip(RoundedCornerShape(999.dp)).background(tintBrush(Palette.SkyBg)).pressable { onExport() }.padding(horizontal = 16.dp, vertical = 9.dp)) {
+                        TapTarget(onClick = { onExport() }, pressStyle = true) {
+Box(Modifier.clip(RoundedCornerShape(999.dp)).background(tintBrush(Palette.SkyBg)).padding(horizontal = 16.dp, vertical = 9.dp)) {
                             Text("書き出し", color = Palette.Sky, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                         }
-                        Box(Modifier.clip(RoundedCornerShape(999.dp)).background(tintBrush(Palette.SkyBg)).pressable { onOpenImport() }.padding(horizontal = 16.dp, vertical = 9.dp)) {
+}
+                        TapTarget(onClick = { onOpenImport() }, pressStyle = true) {
+Box(Modifier.clip(RoundedCornerShape(999.dp)).background(tintBrush(Palette.SkyBg)).padding(horizontal = 16.dp, vertical = 9.dp)) {
                             Text("読み込み", color = Palette.Sky, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                         }
+}
                     }
                 }
             }
@@ -937,7 +957,7 @@ fun TrialCard(onPick: (String) -> Unit, onSkip: () -> Unit) {
                     Text(label, fontWeight = FontWeight.Bold, fontSize = 15.sp, color = Palette.Ink)
                 }
             }
-            Text("あとで", color = Palette.InkSoft, fontWeight = FontWeight.Bold, fontSize = 14.sp, modifier = Modifier.clickable { onSkip() }.padding(4.dp))
+            Text("あとで", color = Palette.InkSoft, fontWeight = FontWeight.Bold, fontSize = 14.sp, modifier = Modifier.clickable { onSkip() }.tapTarget().padding(horizontal = 4.dp))
         }
     }
 }
@@ -997,13 +1017,15 @@ fun FeedScreen(macros: List<Macro>, onUse: (Template) -> Unit, onOpenMySet: () -
                     Text("きっかけ", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = Palette.Ink)
                 }
                 // ブックマークはピル型ボタンにして、大きい文字設定でも折り返さない（v2.10.0）
-                Box(Modifier.clip(RoundedCornerShape(999.dp)).background(tintBrush(Palette.SkyBg)).clickable { onOpenBookmarks() }.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                TapTarget(onClick = { onOpenBookmarks() }) {
+Box(Modifier.clip(RoundedCornerShape(999.dp)).background(tintBrush(Palette.SkyBg)).padding(horizontal = 12.dp, vertical = 8.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         BookmarkMark(bookmarks.isNotEmpty())
                         Spacer(Modifier.width(6.dp))
                         Text("ブックマーク" + if (bookmarks.isNotEmpty()) "（${bookmarks.size}）" else "", color = Palette.Sky, fontWeight = FontWeight.Bold, fontSize = 13.sp, maxLines = 1, softWrap = false)
                     }
                 }
+}
             }
             LazyColumn(contentPadding = PaddingValues(bottom = 110.dp), modifier = Modifier.fillMaxSize().padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 if (showTrial) {
@@ -1038,7 +1060,7 @@ fun BookmarksScreen(macros: List<Macro>, bookmarks: Set<String>, onUse: (Templat
     Box(Modifier.fillMaxSize().statusBarsPadding()) {
         Column(Modifier.fillMaxSize()) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp)) {
-                Text("← もどる", color = Palette.Sky, fontWeight = FontWeight.Bold, fontSize = 15.sp, modifier = Modifier.clickable { onBack() }.padding(vertical = 6.dp))
+                Text("← もどる", color = Palette.Sky, fontWeight = FontWeight.Bold, fontSize = 15.sp, modifier = Modifier.clickable { onBack() }.tapTarget())
             }
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
                 Text("ブックマーク", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = Palette.Ink)
@@ -1128,15 +1150,17 @@ fun FeedCard(t: Template, index: Int, added: Boolean, onUse: () -> Unit, modifie
                 }
                 Spacer(Modifier.weight(1f))
                 // あとで見返すためのブックマーク（v2.8.0）。v2.13.3で絵文字から描画マークへ（状態が読める形に）
-                Box(Modifier.clip(RoundedCornerShape(999.dp)).background(tintBrush(if (bookmarked) Palette.PinkBg else Palette.Line)).pressable { onToggleBookmark() }.semantics { contentDescription = "ブックマーク" }.padding(horizontal = 12.dp, vertical = 8.dp), contentAlignment = Alignment.Center) {
+                TapTarget(onClick = { onToggleBookmark() }, pressStyle = true, modifier = Modifier.semantics { contentDescription = "ブックマーク" }) {
+Box(Modifier.clip(RoundedCornerShape(999.dp)).background(tintBrush(if (bookmarked) Palette.PinkBg else Palette.Line)).padding(horizontal = 12.dp, vertical = 8.dp), contentAlignment = Alignment.Center) {
                     BookmarkMark(bookmarked)
                 }
+}
             }
             // 結果の一文が主役。文節で折る（単語の途中で割らない。API 33+ の日本語折り返しに任せる）
             Text(t.benefit.ifBlank { t.title }, color = Palette.Ink, fontWeight = FontWeight.Bold, fontSize = 17.sp, lineHeight = 24.sp, style = TextStyle(lineBreak = LineBreak(LineBreak.Strategy.HighQuality, LineBreak.Strictness.Normal, LineBreak.WordBreak.Phrase)))
             if (t.benefit.isNotBlank()) Text(t.title, color = Palette.InkSoft, fontWeight = FontWeight.Bold, fontSize = 13.sp)
             // 「仕組みを見る」はリンク文字ではなく、行ごと押せる開閉の行として出す（v2.13.3）
-            Row(Modifier.fillMaxWidth().clickable { expanded = !expanded }.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().clickable { expanded = !expanded }.heightIn(min = 48.dp).padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(if (expanded) "仕組みを閉じる" else "仕組みを見る", color = Palette.InkSoft, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                 Spacer(Modifier.width(5.dp))
                 Text(if (expanded) "▴" else "▾", color = Palette.InkSoft, fontSize = 12.sp)
@@ -1186,9 +1210,11 @@ fun FeedCard(t: Template, index: Int, added: Boolean, onUse: () -> Unit, modifie
                         Text("追加済み ✓", color = Palette.InkSoft, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                     }
                 } else {
-                    Box(Modifier.clip(RoundedCornerShape(999.dp)).background(solidBrush(Palette.Pink)).pressable { onUse() }.padding(horizontal = 16.dp, vertical = 9.dp)) {
+                    TapTarget(onClick = { onUse() }, pressStyle = true) {
+Box(Modifier.clip(RoundedCornerShape(999.dp)).background(solidBrush(Palette.Pink)).padding(horizontal = 16.dp, vertical = 9.dp)) {
                         Text("これを使う", color = Palette.OnSolid, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                     }
+}
                 }
             }
             }
@@ -1253,7 +1279,7 @@ fun helpActionExamples(): List<String> = listOf(
 fun HelpScreen(onBack: () -> Unit) {
     Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(20.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("← もどる", color = Palette.Sky, fontWeight = FontWeight.Bold, modifier = Modifier.clickable { onBack() }.padding(8.dp))
+            Text("← もどる", color = Palette.Sky, fontWeight = FontWeight.Bold, modifier = Modifier.clickable { onBack() }.tapTarget().padding(horizontal = 8.dp))
         }
         Text("使い方", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = Palette.Ink)
         Text("マイセットの「＋ つくる」から作れます。", fontSize = 15.sp, color = Palette.InkSoft, lineHeight = 24.sp)
@@ -1541,7 +1567,7 @@ fun AppPickerScreen(title: String, selected: String, onSelect: (String) -> Unit,
     val shown = Logic.visibleApps(apps, query)
     Column(Modifier.fillMaxSize().statusBarsPadding().padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("← もどる", color = Palette.Sky, fontWeight = FontWeight.Bold, modifier = Modifier.clickable { onBack() }.padding(8.dp))
+            Text("← もどる", color = Palette.Sky, fontWeight = FontWeight.Bold, modifier = Modifier.clickable { onBack() }.tapTarget().padding(horizontal = 8.dp))
         }
         Text(title, color = Palette.Ink, fontSize = 24.sp, fontWeight = FontWeight.Bold)
         OutlinedTextField(value = query, onValueChange = { query = it }, label = { Text("アプリをさがす") }, modifier = Modifier.fillMaxWidth(), singleLine = true, shape = RoundedCornerShape(24.dp), colors = OutlinedTextFieldDefaults.colors(focusedContainerColor = Palette.InputFace, unfocusedContainerColor = Palette.InputFace, focusedBorderColor = Palette.Pink, unfocusedBorderColor = Palette.Line, focusedLabelColor = Palette.InkSoft, unfocusedLabelColor = Palette.InkSoft, focusedTextColor = Palette.Ink, unfocusedTextColor = Palette.Ink))
@@ -1713,7 +1739,7 @@ fun WizardScreen(
                     configurationError(t, param, actions)?.let { Text(it, color = Palette.Orange, fontSize = 15.sp, fontWeight = FontWeight.Bold) }
                     if (isEditing && onDelete != null) {
                         // 削除はタイルから外し、編集の中に畳んだ（危険な操作を主操作と並べない。v2.13.0）
-                        Text("この自動化を削除する", color = Palette.InkSoft, fontWeight = FontWeight.Bold, fontSize = 14.sp, modifier = Modifier.clickable { onDelete() }.padding(vertical = 4.dp))
+                        Text("この自動化を削除する", color = Palette.InkSoft, fontWeight = FontWeight.Bold, fontSize = 14.sp, modifier = Modifier.clickable { onDelete() }.tapTarget())
                     }
                 }
             }
