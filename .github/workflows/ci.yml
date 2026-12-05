@@ -19,7 +19,9 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
-      - uses: android-actions/setup-android@v3
+      # ubuntu-latest には Android SDK が入っている。AGP が不足分を取れるようライセンスだけ承認する
+      - name: Accept Android SDK licenses
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
       - uses: gradle/actions/setup-gradle@v4
       # 単体テスト＋Robolectric画面検証。スクショのゴールデン照合は、フォント差で
       # 環境により崩れるため CI では行わない（手元の ./run-tests.sh で verify する）
