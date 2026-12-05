@@ -5,13 +5,15 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import androidx.core.app.NotificationCompat
 import androidx.work.CoroutineWorker
+import androidx.work.ForegroundInfo
+import androidx.work.OutOfQuotaPolicy
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 
 class AlarmReceiver : BroadcastReceiver() {
@@ -24,20 +26,20 @@ class AlarmReceiver : BroadcastReceiver() {
     }
 
     companion object {
-        // 時刻のアラームはここで実行する。WorkManager に渡すと、省電力中に後回しになる
+        // 受信側は「実行してよいかの確認」と「次のアラーム予約」だけを短時間で済ませる。
+        // 実際の実行（Web・AI・待ちを含み最長9分）は、goAsync の猶予（約10秒）に収まらないため
+        // 優先実行（expedited）の Worker に渡す。省電力中でも後回しになりにくい
         internal fun handle(context: Context, intent: Intent) {
             val id = intent.getLongExtra(Engine.EXTRA_MACRO_ID, -1L)
             if (id <= 0) return
             if (intent.getBooleanExtra(Engine.EXTRA_RESUME, false)) {
                 val identity = intent.getStringExtra("identity") ?: return
                 val macro = MacroStore(context).load().find { it.id == id && it.enabled && it.executionIdentity() == identity } ?: return
-                runBlocking {
-                    Engine.execute(
-                        context, macro,
-                        startIndex = intent.getIntExtra(Engine.EXTRA_RESUME_INDEX, 0),
-                        manual = intent.getBooleanExtra("manual", false)
-                    )
-                }
+                MacroRunWorker.enqueue(
+                    context, macro,
+                    resumeIndex = intent.getIntExtra(Engine.EXTRA_RESUME_INDEX, 0),
+                    manual = intent.getBooleanExtra("manual", false)
+                )
                 return
             }
             var target: Macro? = null
@@ -50,7 +52,7 @@ class AlarmReceiver : BroadcastReceiver() {
                 macros
             }
             val macro = target ?: return
-            runBlocking { Engine.execute(context, macro) }
+            MacroRunWorker.enqueue(context, macro)
         }
     }
 }
@@ -136,7 +138,22 @@ class MacroRunWorker(context: Context, params: WorkerParameters) : CoroutineWork
         Result.success()
     }
 
+    // Android 11 以前の優先実行は、通知つきの前面サービスとして動く
+    override suspend fun getForegroundInfo(): ForegroundInfo {
+        Engine.ensureChannel(applicationContext)
+        val notification = NotificationCompat.Builder(applicationContext, Engine.CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setContentTitle("きっかけ")
+            .setContentText("自動化を実行しています")
+            .setOngoing(true)
+            .setSilent(true)
+            .build()
+        return ForegroundInfo(RUNNING_NOTIFICATION_ID, notification)
+    }
+
     companion object {
+        private const val RUNNING_NOTIFICATION_ID = 0x4B4B01
+
         fun enqueue(context: Context, macro: Macro, resumeIndex: Int = 0, manual: Boolean = false) {
             val request = OneTimeWorkRequestBuilder<MacroRunWorker>()
                 .setInputData(workDataOf(
@@ -145,6 +162,7 @@ class MacroRunWorker(context: Context, params: WorkerParameters) : CoroutineWork
                     Engine.EXTRA_RESUME_INDEX to resumeIndex,
                     "manual" to manual
                 ))
+                .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
                 .build()
             WorkManager.getInstance(context).enqueue(request)
         }

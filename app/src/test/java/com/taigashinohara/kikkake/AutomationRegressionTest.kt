@@ -187,20 +187,41 @@ class AutomationRegressionTest {
     }
 
     @Test
-    fun resumeAlarmRunsTheRestImmediately() {
+    fun resumeAlarmHandsTheRestToAWorkerInsteadOfRunningInTheReceiver() {
         val macro = Macro(22, "続き", TriggerType.TIME, "13:00", listOf(
             ActionItem(ActionType.WAIT, "20分"),
             ActionItem(ActionType.NOTIFICATION, "起きたよ")
         ), enabled = true)
         store.save(listOf(macro))
+        if (!WorkManager.isInitialized()) {
+            WorkManager.initialize(app, Configuration.Builder().build())
+        }
+        val before = workCount()
         AlarmReceiver.handle(app, Intent(app, AlarmReceiver::class.java)
             .putExtra(Engine.EXTRA_MACRO_ID, macro.id)
             .putExtra(Engine.EXTRA_RESUME, true)
             .putExtra(Engine.EXTRA_RESUME_INDEX, 1)
             .putExtra("identity", macro.executionIdentity()))
+        assertEquals(before + 1, workCount())
+        // 受信側では実行しない（実行は Worker）
         val text = shadowOf(app.getSystemService(NotificationManager::class.java)).allNotifications
             .mapNotNull { it.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString() }
-        assertTrue(text.any { it.contains("起きたよ") })
+        assertFalse(text.any { it.contains("起きたよ") })
+    }
+
+    @Test
+    fun resumeAlarmWithStaleIdentityDoesNothing() {
+        val macro = Macro(23, "古い続き", TriggerType.TIME, "13:00", listOf(ActionItem(ActionType.NOTIFICATION, "x")), enabled = true)
+        store.save(listOf(macro))
+        if (!WorkManager.isInitialized()) {
+            WorkManager.initialize(app, Configuration.Builder().build())
+        }
+        val before = workCount()
+        AlarmReceiver.handle(app, Intent(app, AlarmReceiver::class.java)
+            .putExtra(Engine.EXTRA_MACRO_ID, macro.id)
+            .putExtra(Engine.EXTRA_RESUME, true)
+            .putExtra("identity", "stale"))
+        assertEquals(before, workCount())
     }
 
     @Test
