@@ -79,62 +79,40 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+// 色は「いまダークか」の状態1つから決める。値を読む描画は、切り替わると自動でやり直される
+// （以前は色の変数を描画のたびに書き換えていて、再描画されない部品が古い色のまま残る恐れがあった）
 object Palette {
-    var Paper = Color(0xFFFFFBF7)
-    var Ink = Color(0xFF26221F)
-    var InkSoft = Color(0xFF554D44)
-    var Pink = Color(0xFFC2185B); var PinkBg = Color(0xFFFCE7F1)
-    var Orange = Color(0xFFE65100); var OrangeBg = Color(0xFFFFEDD9)
-    var Purple = Color(0xFF6A1B9A); var PurpleBg = Color(0xFFF1E6F7)
-    var Sky = Color(0xFF0277BD); var SkyBg = Color(0xFFE0F2FB)
-    var CardWhite = Color(0xFFFFFFFF)
-    var Line = Color(0xFFEDE6DA)
-    var GlassHi = Color.White.copy(alpha = 0.75f)
-    var GlassLo = Color.White.copy(alpha = 0.15f)
-    var GlassCard = Color.White.copy(alpha = 0.58f)
-    // Simple Glass v1.1「やんわりグラデーション」：読み物ガラスは上62%→下54%（平均58%）
-    var GlassCardTop = Color.White.copy(alpha = 0.62f)
-    var GlassCardBottom = Color.White.copy(alpha = 0.54f)
-    var InputFace = Color.White.copy(alpha = 0.84f)
-    // 背景の光は主役ピンクの濃淡だけに統一（v2.12.0：色に意味のない虹色の光をやめる）
-    var BlobA = Color(0xFFF8BBD0)
-    var BlobB = Color(0xFFFCE7F1)
-    var BlobC = Color(0xFFF5A8C0)
+    private var dark by mutableStateOf(false)
 
-    fun applyDark(dark: Boolean) {
-        this.dark = dark
-        if (dark) {
-            Paper = Color(0xFF1B1713); Ink = Color(0xFFF3EDE6); InkSoft = Color(0xFFD8CFC2)
-            Pink = Color(0xFFF78FB8); PinkBg = Color(0xFF3D2230)
-            Orange = Color(0xFFFFAB7A); OrangeBg = Color(0xFF402A1C)
-            Purple = Color(0xFFCE9BE8); PurpleBg = Color(0xFF2F2140)
-            Sky = Color(0xFF7CC7F0); SkyBg = Color(0xFF1D3242)
-            CardWhite = Color(0xFF292219); Line = Color(0xFF3A322A)
-            GlassHi = Color.White.copy(alpha = 0.38f); GlassLo = Color.White.copy(alpha = 0.06f)
-            GlassCard = Color.White.copy(alpha = 0.16f)
-            GlassCardTop = Color.White.copy(alpha = 0.19f)
-            GlassCardBottom = Color.White.copy(alpha = 0.13f)
-            InputFace = Color.White.copy(alpha = 0.20f)
-            BlobA = Color(0xFF4E2438); BlobB = Color(0xFF3D2230); BlobC = Color(0xFF5A2A40)
-        } else {
-            Paper = Color(0xFFFFFBF7); Ink = Color(0xFF26221F); InkSoft = Color(0xFF554D44)
-            Pink = Color(0xFFC2185B); PinkBg = Color(0xFFFCE7F1)
-            Orange = Color(0xFFE65100); OrangeBg = Color(0xFFFFEDD9)
-            Purple = Color(0xFF6A1B9A); PurpleBg = Color(0xFFF1E6F7)
-            Sky = Color(0xFF0277BD); SkyBg = Color(0xFFE0F2FB)
-            CardWhite = Color.White; Line = Color(0xFFEDE6DA)
-            GlassHi = Color.White.copy(alpha = 0.75f); GlassLo = Color.White.copy(alpha = 0.15f)
-            GlassCard = Color.White.copy(alpha = 0.58f)
-            GlassCardTop = Color.White.copy(alpha = 0.62f); GlassCardBottom = Color.White.copy(alpha = 0.54f)
-            InputFace = Color.White.copy(alpha = 0.84f)
-            BlobA = Color(0xFFF8BBD0); BlobB = Color(0xFFFCE7F1); BlobC = Color(0xFFF5A8C0)
-        }
+    // 端末のダーク設定の変化を受け取る。同じ値なら何もしない
+    fun applyDark(value: Boolean) {
+        if (dark != value) dark = value
     }
+
+    val Paper: Color get() = if (dark) Color(0xFF1B1713) else Color(0xFFFFFBF7)
+    val Ink: Color get() = if (dark) Color(0xFFF3EDE6) else Color(0xFF26221F)
+    val InkSoft: Color get() = if (dark) Color(0xFFD8CFC2) else Color(0xFF554D44)
+    val Pink: Color get() = if (dark) Color(0xFFF78FB8) else Color(0xFFC2185B)
+    val PinkBg: Color get() = if (dark) Color(0xFF3D2230) else Color(0xFFFCE7F1)
+    val Orange: Color get() = if (dark) Color(0xFFFFAB7A) else Color(0xFFE65100)
+    val OrangeBg: Color get() = if (dark) Color(0xFF402A1C) else Color(0xFFFFEDD9)
+    val Purple: Color get() = if (dark) Color(0xFFCE9BE8) else Color(0xFF6A1B9A)
+    val PurpleBg: Color get() = if (dark) Color(0xFF2F2140) else Color(0xFFF1E6F7)
+    val Sky: Color get() = if (dark) Color(0xFF7CC7F0) else Color(0xFF0277BD)
+    val SkyBg: Color get() = if (dark) Color(0xFF1D3242) else Color(0xFFE0F2FB)
+    val CardWhite: Color get() = if (dark) Color(0xFF292219) else Color.White
+    val Line: Color get() = if (dark) Color(0xFF3A322A) else Color(0xFFEDE6DA)
+    val GlassHi: Color get() = if (dark) Color.White.copy(alpha = 0.38f) else Color.White.copy(alpha = 0.75f)
+    val GlassLo: Color get() = if (dark) Color.White.copy(alpha = 0.06f) else Color.White.copy(alpha = 0.15f)
+    val GlassCard: Color get() = if (dark) Color.White.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.58f)
+    val GlassCardTop: Color get() = if (dark) Color.White.copy(alpha = 0.19f) else Color.White.copy(alpha = 0.62f)
+    val GlassCardBottom: Color get() = if (dark) Color.White.copy(alpha = 0.13f) else Color.White.copy(alpha = 0.54f)
+    val InputFace: Color get() = if (dark) Color.White.copy(alpha = 0.20f) else Color.White.copy(alpha = 0.84f)
+    val BlobA: Color get() = if (dark) Color(0xFF4E2438) else Color(0xFFF8BBD0)
+    val BlobB: Color get() = if (dark) Color(0xFF3D2230) else Color(0xFFFCE7F1)
+    val BlobC: Color get() = if (dark) Color(0xFF5A2A40) else Color(0xFFF5A8C0)
     val OnSolid: Color
         get() = if (dark) Color(0xFF1B1713) else Color.White
-
-    private var dark = false
-
 }
 
 // Liquid Glass風：半透明の面＋上辺のハイライトふち＋ぼかした色の光
@@ -223,13 +201,18 @@ fun AppBackground() {
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // 最初の1フレームから正しい色で描けるよう、描画の前に端末のダーク設定を反映する
+        Palette.applyDark(
+            (resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
+                android.content.res.Configuration.UI_MODE_NIGHT_YES
+        )
         enableEdgeToEdge()
         Engine.ensureChannel(this)
         lifecycleScope.launch(Dispatchers.IO) { StateStore(this@MainActivity).migrateAiKey() }
         MonitorWorker.enqueue(this)
         setContent {
             val dark = isSystemInDarkTheme()
-            Palette.applyDark(dark)
+            SideEffect { Palette.applyDark(dark) }
             MaterialTheme(colorScheme = if (dark) darkColorScheme(primary = Palette.Pink, background = Palette.Paper, surface = Palette.CardWhite) else lightColorScheme(primary = Palette.Pink, background = Palette.Paper, surface = Palette.CardWhite)) {
                 Surface(Modifier.fillMaxSize(), color = Color.Transparent) { Box(Modifier.fillMaxSize()) { AppBackground(); KikkakeApp() } }
             }
