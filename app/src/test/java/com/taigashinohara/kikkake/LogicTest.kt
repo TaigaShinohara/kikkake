@@ -239,4 +239,12 @@ class LogicTest {
         assertTrue(DayLogic.stripText(DayFace.BUSY, fromCalendar = false).contains("曜日と時間帯"))
         assertTrue(DayLogic.stripText(DayFace.OPEN, fromCalendar = true).contains("予定が少なめ"))
     }
+    @Test fun exportSensitiveKinds_listsOnlyWhatIsInside() {
+        assertTrue(exportSensitiveKinds(listOf(Macro(1, "a", TriggerType.TIME, "07:00", listOf(ActionItem(ActionType.NOTIFICATION, "おはよう"))))).isEmpty())
+        val kinds = exportSensitiveKinds(listOf(
+            Macro(1, "家", TriggerType.WIFI_CONNECTED, "MyHome", listOf(ActionItem(ActionType.WEB_REQUEST, "https://example.com/hook?key=secret"))),
+            Macro(2, "場所", TriggerType.LOCATION, "arrive@35.0,139.0@家", listOf(ActionItem(ActionType.COMMAND_RUN, "df")))
+        ))
+        assertEquals(listOf("Wi-Fi名", "URL（合言葉つきのURLも）", "場所（座標）", "コマンド・スクリプト"), kinds)
+    }
 }

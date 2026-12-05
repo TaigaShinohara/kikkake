@@ -391,6 +391,12 @@ fun KikkakeApp() {
     var wActions by rememberSaveable(stateSaver = actionListSaver) { mutableStateOf(listOf(ActionItem(ActionType.NOTIFICATION))) }
     var wConstraintParam by rememberSaveable { mutableStateOf("") }
     var permGuide by remember { mutableStateOf<Macro?>(null) }
+    var showExportConfirm by remember { mutableStateOf(false) }
+    fun exportKinds() = exportSensitiveKinds(macros)
+    fun shareExport() {
+        val send = Intent(Intent.ACTION_SEND).apply { type = "text/plain"; putExtra(Intent.EXTRA_TEXT, exportJson(macros)) }
+        context.startActivity(Intent.createChooser(send, "自動化を書き出す"))
+    }
     var showImport by remember { mutableStateOf(false) }
     var importText by remember { mutableStateOf("") }
     var importPreview by remember { mutableStateOf<List<Macro>?>(null) }
@@ -629,6 +635,21 @@ fun KikkakeApp() {
             dismissButton = { TextButton(onClick = ::dismissRisk) { Text("やめる") } }
         )
     }
+    if (showExportConfirm) {
+        AlertDialog(
+            onDismissRequest = { showExportConfirm = false },
+            title = { Text("書き出す前に確認") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("書き出した文は、選んだ共有先のアプリにそのまま渡ります。次の内容が含まれています。")
+                    exportKinds().forEach { Text("・$it") }
+                    Text("渡したくない内容は、先に自動化から外してください。", color = Palette.InkSoft, fontSize = 13.sp)
+                }
+            },
+            confirmButton = { TextButton(onClick = { showExportConfirm = false; shareExport() }) { Text("書き出す") } },
+            dismissButton = { TextButton(onClick = { showExportConfirm = false }) { Text("やめる") } }
+        )
+    }
     if (showAiSettings) {
         AlertDialog(
             onDismissRequest = { if (!savingAiKey) showAiSettings = false },
@@ -688,10 +709,7 @@ fun KikkakeApp() {
             aiKeySet = aiKeySet,
             onBack = { screen = "home" },
             onOpenAiSettings = { aiKeyInput = ""; aiKeyError = false; showAiSettings = true },
-            onExport = {
-                val send = Intent(Intent.ACTION_SEND).apply { type = "text/plain"; putExtra(Intent.EXTRA_TEXT, exportJson(macros)) }
-                context.startActivity(Intent.createChooser(send, "自動化を書き出す"))
-            },
+            onExport = { if (exportKinds().isEmpty()) shareExport() else showExportConfirm = true },
             onOpenImport = { importText = ""; importPreview = null; importError = false; showImport = true },
             monitoringEnabled = monitoringEnabled, monitoringRunning = monitoringRunning, onToggleMonitoring = { setMonitoring(it) },
             dayFeedEnabled = dayFeedEnabled,
