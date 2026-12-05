@@ -313,6 +313,114 @@ fun rememberApps(): List<AppEntry>? {
 
 private data class ActionConfirmation(val macro: Macro?, val title: String, val button: String, val onConfirm: (Macro) -> Unit)
 
+// ---- ダイアログ（KikkakeScreens から切り出し。入力中の状態は各ダイアログの中で持つ） ----
+
+@Composable
+private fun ImportDialog(onDismiss: () -> Unit, onAdd: (List<Macro>) -> Unit) {
+    var text by remember { mutableStateOf("") }
+    var preview by remember { mutableStateOf<List<Macro>?>(null) }
+    var error by remember { mutableStateOf(false) }
+    val shown = preview
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (shown == null) "自動化を読み込む" else "読み込む内容を確認") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (shown == null) {
+                    Text("書き出した文を貼り付けてください。追加される自動化はオフの状態になります。")
+                    OutlinedTextField(value = text, onValueChange = { text = it; error = false },
+                        modifier = Modifier.fillMaxWidth().height(140.dp), isError = error)
+                    if (error) Text("読み込めませんでした。書き出した文を確認してください。")
+                } else {
+                    LazyColumn(Modifier.heightIn(max = 250.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        items(shown) { macro ->
+                            Column {
+                                Text(macro.name, fontWeight = FontWeight.Bold)
+                                Text("きっかけ：${macro.trigger.label} ${macro.triggerParam}")
+                                macro.actions.forEach { item ->
+                                    Text(item.type.label + if (item.param.isNotBlank()) "：${item.param}" else "")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                if (shown == null) {
+                    preview = importJson(text)?.takeIf { it.isNotEmpty() }
+                    error = preview == null
+                } else {
+                    onAdd(shown)
+                }
+            }) { Text(if (shown == null) "内容を確認" else "オフのまま追加") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("やめる") } }
+    )
+}
+
+@Composable
+private fun ActionConfirmDialog(macro: Macro, title: String, button: String, onConfirm: (Macro) -> Unit, onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = { DangerousActionExplanations(macro.actions) },
+        confirmButton = { TextButton(onClick = { onDismiss(); onConfirm(macro) }) { Text(button) } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("やめる") } }
+    )
+}
+
+@Composable
+private fun ExportConfirmDialog(kinds: List<String>, onConfirm: () -> Unit, onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("書き出す前に確認") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("書き出した文は、選んだ共有先のアプリにそのまま渡ります。次の内容が含まれています。")
+                kinds.forEach { Text("・$it") }
+                Text("渡したくない内容は、先に自動化から外してください。", color = Palette.InkSoft, fontSize = 13.sp)
+            }
+        },
+        confirmButton = { TextButton(onClick = onConfirm) { Text("書き出す") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("やめる") } }
+    )
+}
+
+@Composable
+private fun AiSettingsDialog(stateStore: StateStore, onSaved: (keySet: Boolean) -> Unit, onDismiss: () -> Unit) {
+    var input by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf(false) }
+    var saving by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    AlertDialog(
+        onDismissRequest = { if (!saving) onDismiss() },
+        title = { Text("AIに聞く の設定") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("まず端末内の Gemini Nano を試します。キーを保存すると、端末内で回答できない時に質問文を Google の Gemini API に送信します。", fontSize = 14.sp)
+                OutlinedTextField(value = input, onValueChange = { input = it }, label = { Text("Gemini APIキー（任意）") }, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth(), singleLine = true, shape = RoundedCornerShape(16.dp))
+                Text("キーは端末内で暗号化し、バックアップに含めません。空欄で保存すると削除します。", fontSize = 13.sp, color = Palette.InkSoft)
+                if (error) Text("キーを保存できませんでした。", color = Palette.Pink)
+            }
+        },
+        confirmButton = {
+            TextButton(enabled = !saving, onClick = {
+                val key = input.trim()
+                saving = true
+                scope.launch {
+                    val saved = withContext(Dispatchers.IO) { runCatching { stateStore.aiApiKey = key }.isSuccess }
+                    saving = false
+                    error = !saved
+                    if (saved) onSaved(key.isNotBlank())
+                }
+            }) { Text("保存する") }
+        },
+        dismissButton = { TextButton(enabled = !saving, onClick = onDismiss) { Text("やめる") } }
+    )
+}
+
 @Composable
 private fun DangerousActionExplanations(actions: List<ActionItem>) {
     Column(Modifier.heightIn(max = 250.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -419,18 +527,12 @@ private fun KikkakeScreens(snackbarHost: SnackbarHostState) {
         context.startActivity(Intent.createChooser(send, "自動化を書き出す"))
     }
     var showImport by remember { mutableStateOf(false) }
-    var importText by remember { mutableStateOf("") }
-    var importPreview by remember { mutableStateOf<List<Macro>?>(null) }
-    var importError by remember { mutableStateOf(false) }
     var confirmEnable by remember { mutableStateOf<Macro?>(null) }
     var confirmTest by remember { mutableStateOf<Macro?>(null) }
     var confirmTemplate by remember { mutableStateOf<Macro?>(null) }
     var confirmWizard by remember { mutableStateOf<Macro?>(null) }
     var showAiSettings by remember { mutableStateOf(false) }
-    var aiKeyInput by remember { mutableStateOf("") }
     var aiKeySet by remember { mutableStateOf(false) }
-    var aiKeyError by remember { mutableStateOf(false) }
-    var savingAiKey by remember { mutableStateOf(false) }
     var wConstraint by rememberSaveable { mutableStateOf(ConstraintType.NONE.name) }
     var wName by rememberSaveable { mutableStateOf("") }
     var wStep by rememberSaveable { mutableIntStateOf(1) }
@@ -593,46 +695,14 @@ private fun KikkakeScreens(snackbarHost: SnackbarHostState) {
 
     permGuide?.let { g -> PermGuideDialog(macro = g, tick = resumeTick, onClose = { permGuide = null }, onBackToFeed = { permGuide = null; screen = "feed" }, onStartMonitoring = { setMonitoring(true) }) }
     if (showImport) {
-        val preview = importPreview
-        AlertDialog(
-            onDismissRequest = { showImport = false },
-            title = { Text(if (preview == null) "自動化を読み込む" else "読み込む内容を確認") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (preview == null) {
-                        Text("書き出した文を貼り付けてください。追加される自動化はオフの状態になります。")
-                        OutlinedTextField(value = importText, onValueChange = { importText = it; importError = false },
-                            modifier = Modifier.fillMaxWidth().height(140.dp), isError = importError)
-                        if (importError) Text("読み込めませんでした。書き出した文を確認してください。")
-                    } else {
-                        LazyColumn(Modifier.heightIn(max = 250.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            items(preview) { macro ->
-                                Column {
-                                    Text(macro.name, fontWeight = FontWeight.Bold)
-                                    Text("きっかけ：${macro.trigger.label} ${macro.triggerParam}")
-                                    macro.actions.forEach { item ->
-                                        Text(item.type.label + if (item.param.isNotBlank()) "：${item.param}" else "")
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    if (preview == null) {
-                        importPreview = importJson(importText)?.takeIf { it.isNotEmpty() }
-                        importError = importPreview == null
-                    } else {
-                        macros = store.add(preview).first
-                        showImport = false
-                        screen = "home"
-                        scope.launch { snackbarHost.showSnackbar("${preview.size}件をオフの状態で追加しました") }
-                    }
-                }) { Text(if (preview == null) "内容を確認" else "オフのまま追加") }
-            },
-            dismissButton = { TextButton(onClick = { showImport = false }) { Text("やめる") } }
+        ImportDialog(
+            onDismiss = { showImport = false },
+            onAdd = { items ->
+                macros = store.add(items).first
+                showImport = false
+                screen = "home"
+                scope.launch { snackbarHost.showSnackbar("${items.size}件をオフの状態で追加しました") }
+            }
         )
     }
     val (riskMacro, riskTitle, riskButton, onRiskConfirm) = when {
@@ -648,55 +718,23 @@ private fun KikkakeScreens(snackbarHost: SnackbarHostState) {
         else -> ActionConfirmation(null, "", "", {})
     }
     if (riskMacro != null) {
-        fun dismissRisk() { confirmEnable = null; confirmTest = null; confirmTemplate = null }
-        AlertDialog(
-            onDismissRequest = ::dismissRisk,
-            title = { Text(riskTitle) },
-            text = { DangerousActionExplanations(riskMacro.actions) },
-            confirmButton = { TextButton(onClick = { dismissRisk(); onRiskConfirm(riskMacro) }) { Text(riskButton) } },
-            dismissButton = { TextButton(onClick = ::dismissRisk) { Text("やめる") } }
+        ActionConfirmDialog(
+            macro = riskMacro, title = riskTitle, button = riskButton, onConfirm = onRiskConfirm,
+            onDismiss = { confirmEnable = null; confirmTest = null; confirmTemplate = null }
         )
     }
     if (showExportConfirm) {
-        AlertDialog(
-            onDismissRequest = { showExportConfirm = false },
-            title = { Text("書き出す前に確認") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("書き出した文は、選んだ共有先のアプリにそのまま渡ります。次の内容が含まれています。")
-                    exportKinds().forEach { Text("・$it") }
-                    Text("渡したくない内容は、先に自動化から外してください。", color = Palette.InkSoft, fontSize = 13.sp)
-                }
-            },
-            confirmButton = { TextButton(onClick = { showExportConfirm = false; shareExport() }) { Text("書き出す") } },
-            dismissButton = { TextButton(onClick = { showExportConfirm = false }) { Text("やめる") } }
+        ExportConfirmDialog(
+            kinds = exportKinds(),
+            onConfirm = { showExportConfirm = false; shareExport() },
+            onDismiss = { showExportConfirm = false }
         )
     }
     if (showAiSettings) {
-        AlertDialog(
-            onDismissRequest = { if (!savingAiKey) showAiSettings = false },
-            title = { Text("AIに聞く の設定") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("まず端末内の Gemini Nano を試します。キーを保存すると、端末内で回答できない時に質問文を Google の Gemini API に送信します。", fontSize = 14.sp)
-                    OutlinedTextField(value = aiKeyInput, onValueChange = { aiKeyInput = it }, label = { Text("Gemini APIキー（任意）") }, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth(), singleLine = true, shape = RoundedCornerShape(16.dp))
-                    Text("キーは端末内で暗号化し、バックアップに含めません。空欄で保存すると削除します。", fontSize = 13.sp, color = Palette.InkSoft)
-                    if (aiKeyError) Text("キーを保存できませんでした。", color = Palette.Pink)
-                }
-            },
-            confirmButton = {
-                TextButton(enabled = !savingAiKey, onClick = {
-                    val key = aiKeyInput.trim()
-                    savingAiKey = true
-                    scope.launch {
-                        val saved = withContext(Dispatchers.IO) { runCatching { stateStore.aiApiKey = key }.isSuccess }
-                        savingAiKey = false
-                        aiKeyError = !saved
-                        if (saved) { aiKeySet = key.isNotBlank(); showAiSettings = false; aiKeyInput = "" }
-                    }
-                }) { Text("保存する") }
-            },
-            dismissButton = { TextButton(enabled = !savingAiKey, onClick = { showAiSettings = false; aiKeyInput = "" }) { Text("やめる") } }
+        AiSettingsDialog(
+            stateStore = stateStore,
+            onSaved = { keySet -> aiKeySet = keySet; showAiSettings = false },
+            onDismiss = { showAiSettings = false }
         )
     }
 
@@ -730,9 +768,9 @@ private fun KikkakeScreens(snackbarHost: SnackbarHostState) {
         CustomizeScreen(
             aiKeySet = aiKeySet,
             onBack = { screen = "home" },
-            onOpenAiSettings = { aiKeyInput = ""; aiKeyError = false; showAiSettings = true },
+            onOpenAiSettings = { showAiSettings = true },
             onExport = { if (exportKinds().isEmpty()) shareExport() else showExportConfirm = true },
-            onOpenImport = { importText = ""; importPreview = null; importError = false; showImport = true },
+            onOpenImport = { showImport = true },
             monitoringEnabled = monitoringEnabled, monitoringRunning = monitoringRunning, onToggleMonitoring = { setMonitoring(it) },
             dayFeedEnabled = dayFeedEnabled,
             dayFeedPermMissing = !Engine.hasCalendarReadPermission(context),
