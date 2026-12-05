@@ -247,4 +247,26 @@ class LogicTest {
         ))
         assertEquals(listOf("Wi-Fi名", "URL（合言葉つきのURLも）", "場所（座標）", "コマンド・スクリプト"), kinds)
     }
+    @Test fun wizardState_saverKeepsEveryField() {
+        val w = WizardState().apply {
+            editingId = 7; trigger = TriggerType.WIFI_CONNECTED.name; param = "MyHome"
+            actions = listOf(ActionItem(ActionType.NOTIFICATION, "おかえり"), ActionItem(ActionType.WAIT, ""))
+            constraint = ConstraintType.CHARGING.name; constraintParam = "80"; name = "帰宅"; step = 3
+        }
+        val saver = WizardState.Saver
+        val saved = with(saver) { androidx.compose.runtime.saveable.SaverScope { true }.save(w) }
+        val back = checkNotNull(saver.restore(checkNotNull(saved)))
+        assertEquals(7L, back.editingId); assertEquals("MyHome", back.param); assertEquals(3, back.step)
+        assertEquals("80", back.constraintParam); assertEquals("帰宅", back.name)
+        assertEquals(w.actions, back.actions)
+    }
+    @Test fun wizardState_draftIsNewWhenTheEditedMacroIsGone() {
+        val w = WizardState().apply { begin(Macro(5, "元", TriggerType.TIME, "07:00", enabled = false)) }
+        assertTrue(w.isEditing)
+        val kept = w.toDraft(listOf(Macro(5, "元", TriggerType.TIME, "07:00", enabled = false)))
+        assertEquals(5L, kept.id); assertFalse(kept.enabled)
+        val fresh = w.toDraft(emptyList())
+        assertTrue(fresh.enabled)
+        assertEquals("元", fresh.name)
+    }
 }
