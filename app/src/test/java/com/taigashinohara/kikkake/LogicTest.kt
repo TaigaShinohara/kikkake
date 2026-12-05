@@ -279,4 +279,19 @@ class LogicTest {
             items.forEach { assertEquals(HomeList.HEADER_ITEMS + row, HomeList.macroRowIndex(macros, it.id)) }
         }
     }
+    @Test fun palette_followsTheDarkFlag() {
+        try {
+            Palette.applyDark(false)
+            val lightPink = Palette.Pink
+            Palette.applyDark(true)
+            assertEquals(androidx.compose.ui.graphics.Color(0xFFF78FB8), Palette.Pink)
+            assertEquals(androidx.compose.ui.graphics.Color(0xFF1B1713), Palette.OnSolid)
+            assertTrue(lightPink != Palette.Pink)
+            Palette.applyDark(false)
+            assertEquals(lightPink, Palette.Pink)
+            assertEquals(androidx.compose.ui.graphics.Color.White, Palette.OnSolid)
+        } finally {
+            Palette.applyDark(false)
+        }
+    }
 }
