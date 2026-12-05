@@ -269,4 +269,14 @@ class LogicTest {
         assertTrue(fresh.enabled)
         assertEquals("元", fresh.name)
     }
+    @Test fun homeList_rowIndexFollowsTheListLayout() {
+        val macros = (1L..5L).map { Macro(it, "m$it", TriggerType.TIME, "07:00") }
+        // 見出し1項目のあと、2件ずつの行：1・2件目=1、3・4件目=2、5件目=3
+        assertEquals(listOf(1, 1, 2, 2, 3), macros.map { HomeList.macroRowIndex(macros, it.id) })
+        assertNull(HomeList.macroRowIndex(macros, 99L))
+        // 一覧の組み立てと同じ分け方（COLUMNS件ずつ）で、行の項目番号が一致する
+        macros.chunked(HomeList.COLUMNS).forEachIndexed { row, items ->
+            items.forEach { assertEquals(HomeList.HEADER_ITEMS + row, HomeList.macroRowIndex(macros, it.id)) }
+        }
+    }
 }

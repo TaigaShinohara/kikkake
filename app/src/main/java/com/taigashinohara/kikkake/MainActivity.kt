@@ -576,9 +576,7 @@ private fun KikkakeScreens(snackbarHost: SnackbarHostState) {
         highlightId = m.id
         tryNowId = m.id
         scope.launch {
-            val idx = macros.indexOfFirst { it.id == m.id }
-            // ヘッダー分を概算でずらして新規カードへ寄せる
-            listState.animateScrollToItem(if (idx >= 0) idx / 2 + 1 else 1)
+            listState.animateScrollToItem(HomeList.macroRowIndex(macros, m.id) ?: HomeList.HEADER_ITEMS)
             snackbarHost.showSnackbar(message)
         }
     }
@@ -841,7 +839,7 @@ Box(Modifier.clip(RoundedCornerShape(999.dp)).background(tintBrush(Palette.SkyBg
                     }
                 }
             }
-            items(macros.chunked(2), key = { row -> row.first().id }) { pair ->
+            items(macros.chunked(HomeList.COLUMNS), key = { row -> row.first().id }) { pair ->
                 // v2.13.4：行の高さを IntrinsicSize.Max で決めるのをやめた。固有サイズ測定は入れ子の Column の高さを過小に見積もり、
                 // タイル末尾の子（追加直後の「今すぐ試す」、大きい文字ではボタンの文字）が高さ0に潰れる実バグの原因だった。
                 // 行の高さは一番高いタイルの実測に任せ、タイルは自然な高さで並べる
