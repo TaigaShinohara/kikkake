@@ -493,7 +493,11 @@ object Engine {
                         continue
                     }
                     val item = if (isCode) raw else raw.copy(
-                        param = Logic.expandVars(raw.param, date, time, weekday, battery, aiAnswer.orEmpty())
+                        param = Logic.expandVars(
+                            raw.param, date, time, weekday, battery,
+                            // URL に入る AI の回答は、空白や & で宛先が変わらないようエンコードする
+                            aiAnswer.orEmpty().let { if (raw.type == ActionType.WEB_REQUEST) Uri.encode(it) else it }
+                        )
                     )
                     val result = try {
                         runAction(context, macro, item, manual) { aiAnswer = it }

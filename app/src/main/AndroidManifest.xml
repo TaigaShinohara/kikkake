@@ -45,12 +45,6 @@
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="User-enabled monitoring for charging, headphones, Wi-Fi, battery, location, app transitions, power-save, airplane mode and focus mode that trigger saved automations" />
         </service>
-        <receiver android:name=".AirplaneReceiver" android:exported="false">
-            <intent-filter><action android:name="android.intent.action.AIRPLANE_MODE" /></intent-filter>
-        </receiver>
-        <receiver android:name=".PowerSaveReceiver" android:exported="false">
-            <intent-filter><action android:name="android.os.action.POWER_SAVE_MODE_CHANGED" /></intent-filter>
-        </receiver>
         <receiver android:name=".BluetoothReceiver" android:exported="false">
             <intent-filter><action android:name="android.bluetooth.device.action.ACL_CONNECTED" /></intent-filter>
         </receiver>

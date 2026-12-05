@@ -55,18 +55,6 @@ class AlarmReceiver : BroadcastReceiver() {
     }
 }
 
-class AirplaneReceiver : BroadcastReceiver() {
-    override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action == Intent.ACTION_AIRPLANE_MODE_CHANGED) Engine.checkStateEdges(context)
-    }
-}
-
-class PowerSaveReceiver : BroadcastReceiver() {
-    override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action == android.os.PowerManager.ACTION_POWER_SAVE_MODE_CHANGED) Engine.checkStateEdges(context)
-    }
-}
-
 class BluetoothReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != android.bluetooth.BluetoothDevice.ACTION_ACL_CONNECTED) return
