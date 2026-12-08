@@ -178,6 +178,14 @@ object Logic {
         text.replace("{date}", date).replace("{time}", time).replace("{weekday}", weekday).replace("{battery}", battery.toString()).replace("{ai}", ai)
 
     // 「直前を繰り返す」を実際の並びに展開する（REPEAT 自体は消える。先頭の REPEAT は無効）
+    // 「AIに聞く」と、その回答 {ai} を使う後続の動作（次の「AIに聞く」の手前まで）
+    fun aiStepWithFollowUps(expanded: List<ActionItem>, index: Int): List<ActionItem> {
+        val ask = expanded.getOrNull(index)?.takeIf { it.type == ActionType.AI_ASK } ?: return emptyList()
+        return listOf(ask) + expanded.drop(index + 1)
+            .takeWhile { it.type != ActionType.AI_ASK }
+            .filter { "{ai}" in it.param && it.type != ActionType.COMMAND_RUN && it.type != ActionType.JS_RUN }
+    }
+
     fun expandRepeats(actions: List<ActionItem>): List<ActionItem> {
         val out = mutableListOf<ActionItem>()
         for (a in actions) {

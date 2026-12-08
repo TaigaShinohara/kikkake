@@ -328,6 +328,19 @@ class StateStore(context: Context) {
         get() = prefs.getString("widgetText", "") ?: ""
         set(v) = prefs.edit().putString("widgetText", v).apply()
     // 長い待ちの続きへ渡す、その回の AI の答え。空なら消す
+    // 通知タップ待ちの「AIに聞く」。同じ動作につき最新の1件だけを持つ
+    fun saveAiTap(macroId: Long, index: Int, token: String, identity: String) {
+        prefs.edit().putString("aiTap:$macroId:$index", "$token\n$identity").apply()
+    }
+
+    fun consumeAiTap(macroId: Long, index: Int, token: String): String? {
+        val key = "aiTap:$macroId:$index"
+        val saved = prefs.getString(key, null) ?: return null
+        if (saved.substringBefore("\n") != token) return null
+        prefs.edit().remove(key).apply()
+        return saved.substringAfter("\n")
+    }
+
     fun saveResumeAi(macroId: Long, answer: String?) {
         val key = "resumeAi:$macroId"
         val editor = prefs.edit()

@@ -51,6 +51,46 @@ class AutomationRegressionTest {
     }
 
     @Test
+    fun blockedBackgroundAiAsksForATapAndRunsOnceInForeground() = runBlocking {
+        val original = Engine.onDeviceClient
+        var foreground = false
+        Engine.onDeviceClient = {
+            object : OnDeviceTextClient {
+                override suspend fun checkStatus() = OnDeviceStatus.AVAILABLE
+                override suspend fun downloadModel(onProgress: (Int) -> Unit) = Unit
+                override suspend fun generate(prompt: String) =
+                    if (foreground) "答え" else throw BackgroundUseBlockedException()
+            }
+        }
+        try {
+            val macro = Macro(
+                7, "朝のAI", TriggerType.TIME, "07:00",
+                listOf(
+                    ActionItem(ActionType.AI_ASK, "ひとこと"),
+                    ActionItem(ActionType.NOTIFICATION, "いつもの通知"),
+                    ActionItem(ActionType.NOTIFICATION, "回答は{ai}")
+                )
+            )
+            store.save(listOf(macro))
+            val blocked = Engine.execute(app, macro)
+            assertEquals("ready", blocked.status)
+            assertTrue(blocked.message.contains("通知をタップ"))
+            val posted = shadowOf(app.getSystemService(NotificationManager::class.java)).allNotifications
+            assertEquals(2, posted.size) // タップ案内と、回答を使わない通知だけ
+            val tap = posted.mapNotNull { it.contentIntent }.single()
+            val intent = shadowOf(tap).savedIntent
+
+            val resumed = checkNotNull(Engine.takeAiTap(app, Intent(intent)))
+            assertEquals(listOf(macro.actions[0], macro.actions[2]), resumed.actions)
+            assertNull(Engine.takeAiTap(app, Intent(intent))) // 通知1件につき1回
+            foreground = true
+            assertEquals("ok", Engine.execute(app, resumed, manual = true).status)
+        } finally {
+            Engine.onDeviceClient = original
+        }
+    }
+
+    @Test
     fun roundTripImportsDisabledAndPreservesOrderedDuplicates() {
         val actions = listOf(
             ActionItem(ActionType.NOTIFICATION, "最初の通知"),

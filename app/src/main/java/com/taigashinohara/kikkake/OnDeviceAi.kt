@@ -14,6 +14,9 @@ interface OnDeviceTextClient {
     suspend fun generate(prompt: String): String
 }
 
+// 端末AIは、アプリが画面の前面にある時しか生成できない（前面サービス中も拒否される）
+class BackgroundUseBlockedException(cause: Throwable? = null) : Exception("アプリが前面にないため生成できません", cause)
+
 // ML Kit GenAI Prompt API の実装
 class MlKitOnDeviceClient : OnDeviceTextClient {
     private val model by lazy { com.google.mlkit.genai.prompt.Generation.getClient() }
@@ -39,7 +42,14 @@ class MlKitOnDeviceClient : OnDeviceTextClient {
     }
 
     override suspend fun generate(prompt: String): String =
-        model.generateContent(prompt).candidates.firstOrNull()?.text?.trim().orEmpty()
+        try {
+            model.generateContent(prompt).candidates.firstOrNull()?.text?.trim().orEmpty()
+        } catch (e: com.google.mlkit.genai.common.GenAiException) {
+            if (e.errorCode == com.google.mlkit.genai.common.GenAiException.ErrorCode.BACKGROUND_USE_BLOCKED) {
+                throw BackgroundUseBlockedException(e)
+            }
+            throw e
+        }
 }
 
 // 端末AIの状態機械（ホリホリのガイド準拠）:
@@ -67,6 +77,10 @@ class OnDeviceAi(
     var lastErrorDetail: String? = null
         private set
 
+    // 直近の generate が「前面でない」ことを理由に拒否されたか
+    var backgroundBlocked = false
+        private set
+
     private fun recordError(where: String, e: Exception) {
         val detail = "$where: ${e.javaClass.simpleName}: ${e.message ?: ""}".take(300)
         lastErrorDetail = detail
@@ -91,6 +105,7 @@ class OnDeviceAi(
 
     // 質問への答え。使えない・失敗した時は null（呼び出し側が次の手段へ倒す）
     suspend fun generate(prompt: String): String? {
+        backgroundBlocked = false
         if (prompt.length > MAX_PROMPT_CHARS) {
             val detail = "生成: 入力が長すぎます（${prompt.length}文字）"
             lastErrorDetail = detail
@@ -128,6 +143,11 @@ class OnDeviceAi(
             } catch (e: TimeoutCancellationException) {
                 recordError("生成（時間切れ）", e)
                 return null
+            } catch (e: BackgroundUseBlockedException) {
+                // 裏にいる間は何度試しても同じなので、再試行しない
+                backgroundBlocked = true
+                recordError("生成", e)
+                return null
             } catch (e: Exception) {
                 recordError("生成", e)
                 if (attempt >= 2) return null
@@ -156,8 +176,8 @@ class OnDeviceAi(
 }
 
 // StateStore とつないだ実物を作る
-fun onDeviceAi(store: StateStore): OnDeviceAi = OnDeviceAi(
-    client = MlKitOnDeviceClient(),
+fun onDeviceAi(store: StateStore, client: OnDeviceTextClient = MlKitOnDeviceClient()): OnDeviceAi = OnDeviceAi(
+    client = client,
     loadCachedStatus = { runCatching { OnDeviceStatus.valueOf(store.onDeviceAiStatus) }.getOrNull() },
     saveCachedStatus = { store.onDeviceAiStatus = it.name },
     saveErrorDetail = { store.onDeviceAiError = it }

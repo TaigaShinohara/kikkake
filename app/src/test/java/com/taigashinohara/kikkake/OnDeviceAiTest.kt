@@ -86,6 +86,15 @@ class OnDeviceAiTest {
         assertTrue(rig.ai.lastErrorDetail!!.contains("生成"))
     }
 
+    @Test fun backgroundBlocked_noRetry_andFlagged() = runBlocking {
+        val rig = Rig(FakeClient(generateScript = listOf(Result.failure(BackgroundUseBlockedException()), Result.success("答え"))))
+        assertNull(rig.ai.generate("質問"))
+        assertEquals(1, rig.client.generateCalls)
+        assertTrue(rig.ai.backgroundBlocked)
+        assertEquals("答え", rig.ai.generate("質問")) // 前面で呼び直せば答え、印は消える
+        assertTrue(!rig.ai.backgroundBlocked)
+    }
+
     @Test fun cachedUnavailable_skipsRecheck() = runBlocking {
         val rig = Rig(FakeClient())
         rig.cached = OnDeviceStatus.UNAVAILABLE
