@@ -349,12 +349,7 @@ private fun TriggerDetailEditor(
                         Chip(label, mode == v, Palette.Pink, onClick = { onParam(v + if (llPart.isNotBlank()) "@$llPart" else "") })
                     }
                 }
-                Box(Modifier.fillMaxWidth().pressable {
-                    val ll = Engine.lastKnownLatLng(context)
-                    if (ll != null) onParam("$mode@${ll.first},${ll.second}") else onMessage("位置が取れなかった。位置情報を許可してね")
-                }.glass(20, Palette.GlassCard).padding(16.dp)) {
-                    Text(if (llPart.isNotBlank()) "場所は設定済み（タップで更新）" else "今いる場所を使う（必須）", fontWeight = FontWeight.Bold, color = Palette.Pink, fontSize = 15.sp)
-                }
+                UseHereButton(llPart.isNotBlank(), onMessage) { lat, lng -> onParam("$mode@$lat,$lng") }
                 if (llPart.isBlank()) Text("場所が決まらないと、日の出・日の入りは計算できません", color = Palette.Orange, fontSize = 13.sp, fontWeight = FontWeight.Bold)
             }
             TriggerType.LOCATION -> {
@@ -365,12 +360,7 @@ private fun TriggerDetailEditor(
                         Chip(label, mode == v, Palette.Pink, onClick = { onParam("$v@$llPart@$placeName") })
                     }
                 }
-                Box(Modifier.fillMaxWidth().pressable {
-                    val ll = Engine.lastKnownLatLng(context)
-                    if (ll != null) onParam("$mode@${ll.first},${ll.second}@$placeName") else onMessage("位置が取れなかった。位置情報を許可してね")
-                }.glass(20, Palette.GlassCard).padding(16.dp)) {
-                    Text(if (llPart.isNotBlank()) "場所は設定済み（タップで更新）" else "今いる場所を使う（必須）", fontWeight = FontWeight.Bold, color = Palette.Pink, fontSize = 15.sp)
-                }
+                UseHereButton(llPart.isNotBlank(), onMessage) { lat, lng -> onParam("$mode@$lat,$lng@$placeName") }
                 OutlinedTextField(value = placeName, onValueChange = { onParam("$mode@$llPart@$it") }, label = { Text("場所の名前（例：家）") }, modifier = Modifier.fillMaxWidth(), singleLine = true, shape = RoundedCornerShape(24.dp), colors = OutlinedTextFieldDefaults.colors(focusedContainerColor = Palette.InputFace, unfocusedContainerColor = Palette.InputFace, focusedBorderColor = Palette.Pink, unfocusedBorderColor = Palette.Line, focusedLabelColor = Palette.Pink, unfocusedLabelColor = Palette.InkSoft, focusedTextColor = Palette.Ink, unfocusedTextColor = Palette.Ink))
                 if (llPart.isBlank()) Text("場所が決まらないと動きません", color = Palette.Orange, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                 Text("バックグラウンド監視で検出します（半径200m）", color = Palette.InkSoft, fontSize = 13.sp)
@@ -447,6 +437,37 @@ private fun TriggerDetailEditor(
             }
             else -> {}
         }
+    }
+}
+
+// 「今いる場所を使う」。許可がなければこの場で求め、通ったらそのまま現在地を入れる
+@Composable
+private fun UseHereButton(hasPoint: Boolean, onMessage: (String) -> Unit, onLocated: (Double, Double) -> Unit) {
+    val context = LocalContext.current
+    val located by rememberUpdatedState(onLocated)
+    var denied by rememberSaveable { mutableStateOf(false) }
+    fun fill() = Engine.currentLatLng(context) { point ->
+        if (point != null) located(point.first, point.second)
+        else onMessage("現在地を取れませんでした。端末の位置情報がオンか確かめて、もう一度押してね")
+    }
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        if (Engine.hasLocationPermission(context)) fill()
+        else {
+            denied = true
+            onMessage("「正確な位置情報」の許可が要ります。もう一度押してね")
+        }
+    }
+    Box(Modifier.fillMaxWidth().pressable {
+        val activity = context as? android.app.Activity
+        when {
+            Engine.hasLocationPermission(context) -> fill()
+            // 何度も断ると許可の窓が出なくなるので、そのときは設定画面を開く
+            denied && activity?.shouldShowRequestPermissionRationale(android.Manifest.permission.ACCESS_FINE_LOCATION) == false ->
+                context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply { data = Uri.parse("package:" + context.packageName) })
+            else -> launcher.launch(arrayOf(android.Manifest.permission.ACCESS_FINE_LOCATION, android.Manifest.permission.ACCESS_COARSE_LOCATION))
+        }
+    }.glass(20, Palette.GlassCard).padding(16.dp)) {
+        Text(if (hasPoint) "場所は設定済み（タップで更新）" else "今いる場所を使う（必須）", fontWeight = FontWeight.Bold, color = Palette.Pink, fontSize = 15.sp)
     }
 }
 

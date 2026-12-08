@@ -114,6 +114,22 @@ object Engine {
         monitoring = DeviceMonitorService.running.value
     )
 
+    // 画面から現在地を使うとき用。直近の記録がなければ、いまの位置を1回だけ取りに行く
+    fun currentLatLng(context: Context, onResult: (Pair<Double, Double>?) -> Unit) {
+        lastKnownLatLng(context)?.let { return onResult(it) }
+        if (!hasLocationPermission(context)) return onResult(null)
+        try {
+            val lm = context.getSystemService(android.location.LocationManager::class.java)
+            val enabled = lm.getProviders(true)
+            val provider = listOf("fused", "network", "gps").firstOrNull { it in enabled } ?: return onResult(null)
+            androidx.core.location.LocationManagerCompat.getCurrentLocation(
+                lm, provider, null as android.os.CancellationSignal?, ContextCompat.getMainExecutor(context)
+            ) { location: android.location.Location? -> onResult(location?.let { it.latitude to it.longitude }) }
+        } catch (_: SecurityException) {
+            onResult(null)
+        }
+    }
+
     // 最後に分かっている現在地（GPS→ネットワークの順）。取れなければ null
     fun lastKnownLatLng(context: Context): Pair<Double, Double>? {
         if (!hasLocationPermission(context)) return null
