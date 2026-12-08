@@ -633,6 +633,14 @@ private fun KikkakeScreens(snackbarHost: SnackbarHostState) {
             onOpenPicker = { pickerTarget = it },
             onConstraint = { wizard.constraint = it }, onName = { wizard.name = it },
             onMessage = { text -> scope.launch { snackbarHost.showSnackbar(text) } },
+            draftEntry = {
+                // 直している最中の自動化を、下書きで上書きしない
+                if (!wizard.isEditing) {
+                    val ai = remember { onDeviceAi(stateStore) }
+                    ShortcutDraftCard(ai, rememberApps(), onDraft = { wizard.applyDraft(it) })
+                }
+            },
+            draftNote = wizard.draftNote,
             onDelete = if (wizard.editingId > 0) { { val m = macros.find { it.id == wizard.editingId }; if (m != null) { deleteMacro(m); screen = "home" } } } else null,
             onNext = { if (wizard.step < 3) wizard.step++ },
             onBack = { if (wizard.step > 1) wizard.step-- else screen = "home" },

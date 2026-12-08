@@ -127,7 +127,9 @@ fun WizardScreen(
     constraintParam: String, onConstraintParam: (String) -> Unit, onOpenPicker: (String) -> Unit,
     onConstraint: (String) -> Unit, onName: (String) -> Unit, onNext: () -> Unit, onBack: () -> Unit, onSave: () -> Unit,
     onDelete: (() -> Unit)? = null,
-    onMessage: (String) -> Unit = {}
+    onMessage: (String) -> Unit = {},
+    draftEntry: @Composable () -> Unit = {},
+    draftNote: String? = null
 ) {
     val context = LocalContext.current
     val apps = rememberApps() ?: emptyList()
@@ -156,6 +158,7 @@ fun WizardScreen(
         Column(Modifier.weight(1f).verticalScroll(scroll), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             when (step) {
                 1 -> {
+                    draftEntry()
                     Text("いつ動かす？", fontWeight = FontWeight.Bold, fontSize = 18.sp, color = Palette.Pink)
                     TriggerGroups.forEach { g ->
                         Text(g, fontWeight = FontWeight.Bold, fontSize = 14.sp, color = Palette.InkSoft)
@@ -213,6 +216,16 @@ fun WizardScreen(
                     }
                 }
                 else -> {
+                    if (draftNote != null) {
+                        Box(Modifier.fillMaxWidth().glass(20, Palette.PurpleBg).padding(16.dp)) {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text("端末AIの下書きです。確かめて保存してね", color = Palette.Purple, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                                // 下の「できあがり」は文面を省くので、ここでは入力した値まで見せる
+                                Text(Logic.summary(Macro(0L, "", t, param, actions, ConstraintType.valueOf(constraintName))), color = Palette.Ink, fontSize = 13.sp, lineHeight = 21.sp)
+                                draftNote.lines().filter { it.isNotBlank() }.forEach { Text("・$it", color = Palette.Orange, fontSize = 13.sp, lineHeight = 21.sp) }
+                            }
+                        }
+                    }
                     Text("名前と条件", fontWeight = FontWeight.Bold, fontSize = 18.sp, color = Palette.Purple)
                     OutlinedTextField(value = name, onValueChange = onName, label = { Text("名前（空なら自動でつきます）") }, modifier = Modifier.fillMaxWidth(), singleLine = true, shape = RoundedCornerShape(24.dp), colors = OutlinedTextFieldDefaults.colors(focusedContainerColor = Palette.InputFace, unfocusedContainerColor = Palette.InputFace, focusedBorderColor = Palette.Pink, unfocusedBorderColor = Palette.Line, focusedLabelColor = Palette.InkSoft, unfocusedLabelColor = Palette.InkSoft, focusedTextColor = Palette.Ink, unfocusedTextColor = Palette.Ink))
                     Text("条件（任意）", color = Palette.Ink, fontWeight = FontWeight.Bold)
