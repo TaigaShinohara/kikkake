@@ -573,7 +573,7 @@ private fun KikkakeScreens(snackbarHost: SnackbarHostState) {
         macros = all
         val m = created.single()
         afterMacroChange(m.id)
-        if (missingPermKeys(context, listOf(m)).isNotEmpty()) permGuide = m
+        if (m.enabled && missingPermKeys(context, listOf(m)).isNotEmpty()) permGuide = m
         highlightId = m.id
         tryNowId = m.id
         scope.launch {
@@ -718,15 +718,18 @@ private fun KikkakeScreens(snackbarHost: SnackbarHostState) {
         if (macros.any { it.name == t.macroName }) {
             scope.launch { snackbarHost.showSnackbar("「${t.macroName}」はもうあるよ") }
         } else {
+            // 場所が要るきっかけは、自分の場所が決まるまでオフで置く
+            val needsPlace = (t.trigger == TriggerType.LOCATION || t.trigger == TriggerType.SUN_EVENT) && "@" !in t.param
             val holdOff = (t.macroName == "帰宅モード" && t.trigger == TriggerType.WIFI_CONNECTED && t.param.isBlank()) ||
                 (t.macroName == "車の地図" && t.trigger == TriggerType.BLUETOOTH && t.param.isBlank()) ||
-                (t.macroName == "帰宅セット" && t.trigger == TriggerType.NFC && t.param.isBlank())
+                (t.macroName == "帰宅セット" && t.trigger == TriggerType.NFC && t.param.isBlank()) ||
+                needsPlace
             val m = Macro(id = System.currentTimeMillis() + t.title.hashCode(), name = t.macroName, trigger = t.trigger, triggerParam = t.param, actions = t.actions, constraintType = t.constraintType, enabled = !holdOff)
             val message = when (t.macroName) {
                 "帰宅モード" -> if (holdOff) "オフで追加したよ。家のWi-Fi名を入れてからオンにしてね" else "追加したよ！「${t.macroName}」"
                 "車の地図" -> if (holdOff) "オフで追加したよ。車の機器を選んでからオンにしてね" else "追加したよ！「${t.macroName}」"
                 "帰宅セット" -> if (holdOff) "オフで追加したよ。玄関のタグをかざして覚えてからオンにしてね" else "追加したよ！「${t.macroName}」"
-                else -> "追加したよ！「${t.macroName}」"
+                else -> if (needsPlace) "オフで追加したよ。編集で場所を決めてからオンにしてね" else "追加したよ！「${t.macroName}」"
             }
             if (m.actions.any { it.type.needsActivationConfirmation }) {
                 confirmTemplate = m
@@ -1261,7 +1264,7 @@ Box(Modifier.clip(RoundedCornerShape(999.dp)).background(tintBrush(if (bookmarke
                 // 紹介文は「仕組み」の側へ移した（v2.15.0）。畳んだ状態の主役は結果の一文だけにする
                 if (t.note.isNotBlank()) Text(t.note, color = Palette.InkSoft, fontSize = 14.sp, lineHeight = 22.sp, style = TextStyle(lineBreak = LineBreak(LineBreak.Strategy.HighQuality, LineBreak.Strictness.Normal, LineBreak.WordBreak.Phrase)))
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    FeedChip("${t.trigger.icon} ${t.trigger.label}" + if (t.param.isNotBlank() && !t.param.contains(".")) " ${t.param}" else "", Palette.PinkBg, Palette.Pink)
+                    FeedChip("${t.trigger.icon} ${t.trigger.label}" + if (t.param.isNotBlank() && !t.param.contains(".") && t.trigger != TriggerType.LOCATION && t.trigger != TriggerType.SUN_EVENT) " ${t.param}" else "", Palette.PinkBg, Palette.Pink)
                     t.actions.forEach { a ->
                         Text("→", color = Palette.InkSoft, fontSize = 13.sp, modifier = Modifier.padding(top = 5.dp))
                         FeedChip("${a.type.icon} ${a.type.label}", Palette.OrangeBg, Palette.Orange)
@@ -1521,6 +1524,12 @@ fun MissingPermRows(macros: List<Macro>, tick: Int, compact: Boolean = false, on
     }
 }
 
+fun permGuideTitle(count: Int): String = when (count) {
+    0 -> "準備できたよ"
+    1 -> "あと1つだけ"
+    else -> "あと${count}つ"
+}
+
 // 保存・追加の直後に出す許可案内（B-2）。そろったら完了を伝える
 @Composable
 fun PermGuideDialog(macro: Macro, tick: Int, onClose: () -> Unit, onBackToFeed: () -> Unit = {}, onStartMonitoring: () -> Unit = {}) {
@@ -1529,7 +1538,7 @@ fun PermGuideDialog(macro: Macro, tick: Int, onClose: () -> Unit, onBackToFeed: 
     val keys = remember(tick, macro, running) { missingPermKeys(context, listOf(macro)) }
     AlertDialog(
         onDismissRequest = onClose,
-        title = { Text("あと1つだけ", color = Palette.Ink) },
+        title = { Text(permGuideTitle(keys.size), color = Palette.Ink) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 if (keys.isEmpty()) {
@@ -1539,7 +1548,7 @@ fun PermGuideDialog(macro: Macro, tick: Int, onClose: () -> Unit, onBackToFeed: 
                     // 手続きより先に「戻る」導線を出す（C-3）：許可はあとからでもできる
                     PrimaryButton("まずフィードに戻る", modifier = Modifier.fillMaxWidth()) { onBackToFeed() }
                     Text("許可は、あとからマイセットの「権限チェック」でもできます。", color = Palette.InkSoft, fontSize = 13.sp, lineHeight = 21.sp)
-                    MissingPermRows(listOf(macro), tick, onStartMonitoring = onStartMonitoring)
+                    MissingPermRows(listOf(macro.copy(enabled = true)), tick, onStartMonitoring = onStartMonitoring)
                 }
             }
         },
@@ -1557,7 +1566,7 @@ fun PermRow(title: String, desc: String, howto: String = "", compact: Boolean = 
                 if (howto.isNotBlank()) Text(howto, color = Palette.Sky, fontSize = 12.sp, lineHeight = 18.sp)
             }
             Spacer(Modifier.width(10.dp))
-            Button(onClick = onClick, colors = ButtonDefaults.buttonColors(containerColor = Palette.Sky), shape = RoundedCornerShape(999.dp)) { Text("許可する", fontSize = 13.sp, color = Color.White) }
+            Button(onClick = onClick, colors = ButtonDefaults.buttonColors(containerColor = Palette.Sky), shape = RoundedCornerShape(999.dp)) { Text("許可する", fontSize = 13.sp, color = Palette.OnSolid) }
         }
         return
     }
@@ -1568,7 +1577,7 @@ fun PermRow(title: String, desc: String, howto: String = "", compact: Boolean = 
         if (howto.isNotBlank()) Text(howto, color = Palette.Sky, fontSize = 13.sp, lineHeight = 21.sp)
         Row(Modifier.fillMaxWidth()) {
             Spacer(Modifier.weight(1f))
-            Button(onClick = onClick, colors = ButtonDefaults.buttonColors(containerColor = Palette.Sky), shape = RoundedCornerShape(999.dp)) { Text("許可する", fontSize = 13.sp, color = Color.White) }
+            Button(onClick = onClick, colors = ButtonDefaults.buttonColors(containerColor = Palette.Sky), shape = RoundedCornerShape(999.dp)) { Text("許可する", fontSize = 13.sp, color = Palette.OnSolid) }
         }
     }
 }

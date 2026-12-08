@@ -294,4 +294,21 @@ class LogicTest {
             Palette.applyDark(false)
         }
     }
+
+    @Test
+    fun placeTemplates_haveNoSampleCoordinates() {
+        val place = Templates.filter { it.trigger == TriggerType.LOCATION || it.trigger == TriggerType.SUN_EVENT }
+        assertEquals(4, place.size)
+        place.forEach {
+            assertEquals(false, "@" in it.param)
+            assertEquals("きっかけの場所を設定してください。", configurationError(it.trigger, it.param, it.actions))
+        }
+    }
+
+    @Test
+    fun permGuideTitle_matchesCount() {
+        assertEquals("準備できたよ", permGuideTitle(0))
+        assertEquals("あと1つだけ", permGuideTitle(1))
+        assertEquals("あと3つ", permGuideTitle(3))
+    }
 }

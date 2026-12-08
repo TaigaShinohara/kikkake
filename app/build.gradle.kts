@@ -11,8 +11,8 @@ android {
         applicationId = "com.taigashinohara.kikkake"
         minSdk = 26
         targetSdk = 36
-        versionCode = 55
-        versionName = "2.17.0"
+        versionCode = 56
+        versionName = "2.17.1"
     }
     signingConfigs {
         val ksFile = rootProject.file(".local/kikkake-debug.jks")
