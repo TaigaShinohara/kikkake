@@ -168,12 +168,15 @@ object Engine {
         return ok
     }
 
-    private data class AiOutcome(val answer: String?, val note: String?)
+    private data class AiOutcome(val answer: String?, val note: String?, val needsForeground: Boolean = false)
+
+    // 端末AIの実体。テストではフェイクに差し替える
+    internal var onDeviceClient: () -> OnDeviceTextClient = { MlKitOnDeviceClient() }
 
     // AIに聞く：端末内AI（Gemini Nano、状態機械つき）→ ダメなら APIキーで Gemini API、の順に試す
     private fun askAi(context: Context, prompt: String): AiOutcome {
         val store = StateStore(context)
-        val device = onDeviceAi(store)
+        val device = onDeviceAi(store, onDeviceClient())
         val answer = try { kotlinx.coroutines.runBlocking { device.generate(prompt) } } catch (e: Exception) { null }
         if (answer != null) return AiOutcome(answer, null)
         val key = store.aiApiKey
@@ -181,6 +184,7 @@ object Engine {
             val api = askApiAi(key, prompt)
             if (api.answer != null) return api
         }
+        if (device.backgroundBlocked) return AiOutcome(null, null, needsForeground = true)
         // 端末AIが「モデルの準備が必要」で止まった時は、準備の場所を案内する
         val note = if (store.onDeviceAiError.contains("未ダウンロード"))
             "端末AIのモデルが未ダウンロードです。カスタマイズ画面の「端末AI」で準備できます" else null
@@ -421,6 +425,7 @@ object Engine {
     private sealed interface StepResult {
         data object Done : StepResult
         data object WaitingForTap : StepResult
+        data object WaitingForAi : StepResult
         data class Failed(val reason: String) : StepResult
         data class Deferred(val label: String, val seconds: Long) : StepResult
     }
@@ -461,6 +466,7 @@ object Engine {
         var aiAnswer: String? = if (startIndex > 0) StateStore(context).consumeResumeAi(macro.id) else null
         var done = 0
         var waiting = 0
+        var aiPending = false
         val failures = mutableListOf<String>()
         var deferred: StepResult.Deferred? = null
         try {
@@ -475,6 +481,8 @@ object Engine {
                     }
                     val isCode = raw.type == ActionType.COMMAND_RUN || raw.type == ActionType.JS_RUN
                     if (!isCode && "{ai}" in raw.param && aiAnswer == null) {
+                        // 通知のタップ待ちの回答を使う動作は、タップ後に回答と一緒に実行する
+                        if (aiPending) continue
                         failures += "${raw.type.label}：今回のAIの回答がありません"
                         continue
                     }
@@ -486,7 +494,7 @@ object Engine {
                         )
                     )
                     val result = try {
-                        runAction(context, macro, item, manual) { aiAnswer = it }
+                        runAction(context, macro, item, manual) { aiAnswer = it; aiPending = false }
                     } catch (e: CancellationException) {
                         throw e
                     } catch (_: SecurityException) {
@@ -497,6 +505,13 @@ object Engine {
                     when (result) {
                         StepResult.Done -> done++
                         StepResult.WaitingForTap -> waiting++
+                        StepResult.WaitingForAi -> {
+                            aiAnswer = null
+                            if (postAiTapNotification(context, macro, expanded, index)) {
+                                waiting++
+                                aiPending = true
+                            } else failures += "${item.type.label}：通知が無効か、表示できませんでした"
+                        }
                         is StepResult.Failed -> failures += "${item.type.label}：${result.reason}"
                         is StepResult.Deferred -> {
                             scheduleDeferredWait(context, macro, index + 1, result.seconds, manual, aiAnswer)
@@ -525,9 +540,9 @@ object Engine {
         val reason = failures.distinct().joinToString("／")
         return when {
             failures.isNotEmpty() && (done > 0 || waiting > 0) ->
-                recordRun(context, macro, "partial", (if (waiting > 0) "一部は通知から開けます。 " else "") + reason)
+                recordRun(context, macro, "partial", (if (aiPending) "$AI_TAP_REASON " else if (waiting > 0) "一部は通知から開けます。 " else "") + reason)
             failures.isNotEmpty() -> recordRun(context, macro, "fail", reason)
-            waiting > 0 -> recordRun(context, macro, "ready", "通知をタップすると開きます")
+            waiting > 0 -> recordRun(context, macro, "ready", if (aiPending) AI_TAP_REASON else "通知をタップすると開きます")
             done > 0 -> recordRun(context, macro, "ok", "実行しました ✓")
             else -> recordRun(context, macro, "skip", "実行できる動作がありません")
         }
@@ -711,7 +726,12 @@ object Engine {
                 item.param.isBlank() -> StepResult.Failed("質問を設定してください")
                 else -> {
                     val response = askAi(context, item.param)
-                    if (response.answer == null) StepResult.Failed(response.note ?: "AIの回答を取得できませんでした")
+                    if (response.needsForeground) {
+                        // 画面から実行して拒否された場合は、同じ通知を出し直さない
+                        if (manual) StepResult.Failed("端末AIはアプリを開いている時だけ使えます。もう一度お試しください")
+                        else StepResult.WaitingForAi
+                    }
+                    else if (response.answer == null) StepResult.Failed(response.note ?: "AIの回答を取得できませんでした")
                     else {
                         onAiAnswer(response.answer)
                         postResult(postNotify(context, macro, response.answer))
@@ -742,6 +762,37 @@ object Engine {
         !canWriteSettings(context) -> StepResult.Failed("システム設定の変更を許可してください")
         write() -> StepResult.Done
         else -> StepResult.Failed("端末が設定の変更を拒否しました")
+    }
+
+    private const val AI_TAP_REASON = "端末AIはアプリを開いている時だけ使えます。通知をタップすると回答します"
+    internal const val EXTRA_AI_TAP = "ai_tap_token"
+    internal const val EXTRA_AI_INDEX = "ai_tap_index"
+
+    // 裏で拒否された質問を、通知のタップでアプリを開いてから実行できるようにする
+    private fun postAiTapNotification(context: Context, macro: Macro, expanded: List<ActionItem>, index: Int): Boolean {
+        val token = java.util.UUID.randomUUID().toString()
+        StateStore(context).saveAiTap(macro.id, index, token, macro.executionIdentity())
+        val intent = Intent(context, MainActivity::class.java)
+            .setData(Uri.parse("kikkake://ai/${macro.id}/$index"))
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            .putExtra(EXTRA_MACRO_ID, macro.id)
+            .putExtra(EXTRA_AI_INDEX, index)
+            .putExtra(EXTRA_AI_TAP, token)
+        val tap = PendingIntent.getActivity(context, notificationIds.incrementAndGet(), intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val question = expanded[index].param
+        return postNotify(context, macro, "タップして回答を作る（端末AIはアプリを開いている時だけ使えます）\n$question", tap)
+    }
+
+    // 通知タップで開いた画面から呼ぶ。対象外の intent は null。通知1件につき1回だけ実行する
+    fun takeAiTap(context: Context, intent: Intent): Macro? {
+        val token = intent.getStringExtra(EXTRA_AI_TAP) ?: return null
+        intent.removeExtra(EXTRA_AI_TAP)
+        val id = intent.getLongExtra(EXTRA_MACRO_ID, -1L)
+        val index = intent.getIntExtra(EXTRA_AI_INDEX, -1)
+        val identity = StateStore(context).consumeAiTap(id, index, token) ?: return null
+        val macro = MacroStore(context).load().find { it.id == id && it.executionIdentity() == identity } ?: return null
+        val actions = Logic.aiStepWithFollowUps(Logic.expandRepeats(macro.actions), index)
+        return if (actions.isEmpty()) null else macro.copy(actions = actions)
     }
 
     private fun postResult(posted: Boolean): StepResult =

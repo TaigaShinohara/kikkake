@@ -219,8 +219,26 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+    }
+
+    // 裏で答えられなかった「AIに聞く」を、前面に出てから実行する
+    private fun runTappedAi() {
+        val macro = Engine.takeAiTap(this, intent ?: return) ?: return
+        android.widget.Toast.makeText(this, "回答を作っています…", android.widget.Toast.LENGTH_SHORT).show()
+        lifecycleScope.launch(Dispatchers.IO) {
+            val result = Engine.execute(this@MainActivity, macro, manual = true)
+            withContext(Dispatchers.Main) {
+                android.widget.Toast.makeText(this@MainActivity, result.message, android.widget.Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
     override fun onPostResume() {
         super.onPostResume()
+        runTappedAi()
         Engine.rescheduleAll(this)
         DeviceMonitorService.refresh(this)
         refreshNfcReader(fromPostResume = true)
