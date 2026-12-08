@@ -11,8 +11,8 @@ android {
         applicationId = "com.taigashinohara.kikkake"
         minSdk = 26
         targetSdk = 36
-        versionCode = 53
-        versionName = "2.15.1"
+        versionCode = 54
+        versionName = "2.16.0"
     }
     signingConfigs {
         val ksFile = rootProject.file(".local/kikkake-debug.jks")
@@ -33,9 +33,10 @@ android {
     buildTypes {
         debug { signingConfigs.findByName("stable")?.let { signingConfig = it } }
         release {
-            isMinifyEnabled = true
-            isShrinkResources = true
-            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            // 端末AI（ML Kit GenAI）の組み込みガイドの最重要ルール：R8 を明示 OFF。
+            // ON だと GenAI のクラスが変換され、実機で生成だけが静かに失敗する（v2.15.1 の ON は誤りだった）
+            isMinifyEnabled = false
+            isShrinkResources = false
             signingConfigs.findByName("stable")?.let { signingConfig = it }
         }
     }
