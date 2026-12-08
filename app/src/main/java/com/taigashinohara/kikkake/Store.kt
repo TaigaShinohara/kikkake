@@ -316,6 +316,13 @@ class StateStore(context: Context) {
     var aiApiKey: String
         get() = apiKey.read()
         set(v) = apiKey.write(v)
+    // 端末AIの状態キャッシュ（OnDeviceStatus の名前。空＝未確認）と、直近の失敗の詳細（診断用）
+    var onDeviceAiStatus: String
+        get() = prefs.getString("onDeviceAiStatus", "") ?: ""
+        set(v) = prefs.edit().putString("onDeviceAiStatus", v).apply()
+    var onDeviceAiError: String
+        get() = prefs.getString("onDeviceAiError", "") ?: ""
+        set(v) = prefs.edit().putString("onDeviceAiError", v.take(300)).apply()
     // ホーム画面ウィジェットに表示する文字
     var widgetText: String
         get() = prefs.getString("widgetText", "") ?: ""

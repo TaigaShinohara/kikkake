@@ -170,35 +170,21 @@ object Engine {
 
     private data class AiOutcome(val answer: String?, val note: String?)
 
-    // AIに聞く：端末内AI（Gemini Nano）→ ダメなら APIキーで Gemini API、の順に試す
+    // AIに聞く：端末内AI（Gemini Nano、状態機械つき）→ ダメなら APIキーで Gemini API、の順に試す
     private fun askAi(context: Context, prompt: String): AiOutcome {
-        val dev = askOnDeviceAi(prompt)
-        if (dev.answer != null) return dev
-        val key = StateStore(context).aiApiKey
+        val store = StateStore(context)
+        val device = onDeviceAi(store)
+        val answer = try { kotlinx.coroutines.runBlocking { device.generate(prompt) } } catch (e: Exception) { null }
+        if (answer != null) return AiOutcome(answer, null)
+        val key = store.aiApiKey
         if (key.isNotBlank()) {
             val api = askApiAi(key, prompt)
             if (api.answer != null) return api
         }
-        return dev
-    }
-
-    private fun askOnDeviceAi(prompt: String): AiOutcome {
-        return try {
-            kotlinx.coroutines.runBlocking {
-                val model = com.google.mlkit.genai.prompt.Generation.getClient()
-                when (model.checkStatus()) {
-                    com.google.mlkit.genai.common.FeatureStatus.AVAILABLE -> {
-                        val text = model.generateContent(prompt).candidates.firstOrNull()?.text?.trim()
-                        AiOutcome(if (text.isNullOrBlank()) null else text, null)
-                    }
-                    com.google.mlkit.genai.common.FeatureStatus.DOWNLOADABLE -> {
-                        Thread { try { kotlinx.coroutines.runBlocking { model.download().collect { } } } catch (e: Exception) { } }.start()
-                        AiOutcome(null, "AIモデルをダウンロード中")
-                    }
-                    else -> AiOutcome(null, null)
-                }
-            }
-        } catch (e: Exception) { AiOutcome(null, null) }
+        // 端末AIが「モデルの準備が必要」で止まった時は、準備の場所を案内する
+        val note = if (store.onDeviceAiError.contains("未ダウンロード"))
+            "端末AIのモデルが未ダウンロードです。カスタマイズ画面の「端末AI」で準備できます" else null
+        return AiOutcome(null, note)
     }
 
     // Gemini API（キーが必要）。ホームの「AIに聞く の設定」でキーを入れる
