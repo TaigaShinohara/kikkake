@@ -18,6 +18,8 @@ class WizardState {
     var constraintParam by mutableStateOf("")
     var name by mutableStateOf("")
     var step by mutableStateOf(1)
+    // 端末AIの下書きから来たときの注意書き（改行区切り）。null は手で作っている
+    var draftNote by mutableStateOf<String?>(null)
 
     val isEditing: Boolean get() = editingId > 0
 
@@ -41,6 +43,19 @@ class WizardState {
             name = ""
         }
         step = 1
+        draftNote = null
+    }
+
+    // 端末AIの下書きを入れて、確認の3段目へ進む。保存は本人が行う
+    fun applyDraft(d: ShortcutDraft) {
+        trigger = d.trigger.name
+        param = d.param
+        actions = d.actions
+        constraint = d.constraintType.name
+        constraintParam = d.constraintParam
+        name = ""
+        draftNote = d.notes.joinToString("\n")
+        step = 3
     }
 
     // 入力から自動化を組み立てる。編集中に元の自動化が消えていたときは、落ちずに新規として扱う
@@ -60,14 +75,15 @@ class WizardState {
     companion object {
         val Saver = listSaver<WizardState, String>(
             save = { w ->
-                listOf(w.editingId.toString(), w.trigger, w.param, w.constraint, w.constraintParam, w.name, w.step.toString()) +
+                listOf(w.editingId.toString(), w.trigger, w.param, w.constraint, w.constraintParam, w.name, w.step.toString(), w.draftNote ?: "\u0000") +
                     w.actions.flatMap { listOf(it.type.name, it.param) }
             },
             restore = { l ->
                 WizardState().apply {
                     editingId = l[0].toLong(); trigger = l[1]; param = l[2]; constraint = l[3]
                     constraintParam = l[4]; name = l[5]; step = l[6].toInt()
-                    actions = l.drop(7).chunked(2).map { ActionItem(ActionType.valueOf(it[0]), it[1]) }
+                    draftNote = l[7].takeIf { it != "\u0000" }
+                    actions = l.drop(8).chunked(2).map { ActionItem(ActionType.valueOf(it[0]), it[1]) }
                 }
             }
         )
