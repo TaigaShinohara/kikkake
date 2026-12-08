@@ -715,6 +715,7 @@ private fun KikkakeScreens(snackbarHost: SnackbarHostState) {
         LaunchedEffect(stateStore) { aiKeySet = withContext(Dispatchers.IO) { stateStore.aiApiKey.isNotBlank() } }
         BackHandler { screen = "home" }
         CustomizeScreen(
+            stateStore = stateStore,
             aiKeySet = aiKeySet,
             onBack = { screen = "home" },
             onOpenAiSettings = { showAiSettings = true },
@@ -860,11 +861,88 @@ Box(Modifier.clip(RoundedCornerShape(999.dp)).background(tintBrush(Palette.SkyBg
 }
 
 // カスタマイズ画面（v2.12.0）：設定関連をマイセットから集約。色は「設定・情報＝水色」で統一する
+// 端末AIの診断3点セット（状態確認／モデルを準備／生成を試す）。モデルのDLはここからだけ始める
+@Composable
+private fun OnDeviceAiCard(store: StateStore) {
+    val scope = rememberCoroutineScope()
+    var statusName by remember { mutableStateOf(store.onDeviceAiStatus) }
+    var busy by remember { mutableStateOf(false) }
+    var progress by remember { mutableStateOf<Int?>(null) }
+    var message by remember { mutableStateOf<String?>(null) }
+    var errorDetail by remember { mutableStateOf(store.onDeviceAiError) }
+    val statusLabel = when (statusName) {
+        "AVAILABLE" -> "使えます"
+        "NEEDS_DOWNLOAD" -> "モデルの準備が必要です"
+        "UNAVAILABLE" -> "この端末では使えません"
+        "CHECK_FAILED" -> "確認できませんでした（実行のときに生成を試します）"
+        else -> "未確認"
+    }
+    Box(Modifier.fillMaxWidth().glass(20, Palette.GlassCard).padding(16.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("端末AI（Gemini Nano）", fontWeight = FontWeight.Bold, color = Palette.Ink, fontSize = 16.sp)
+            Text("状態：$statusLabel", color = Palette.InkSoft, fontSize = 13.sp, lineHeight = 21.sp)
+            Text("対応端末では、質問が端末の外に出ません。モデルのダウンロードは、この画面からだけ始めます。", color = Palette.InkSoft, fontSize = 13.sp, lineHeight = 21.sp)
+            if (progress != null) Text("モデルをダウンロード中… ${progress}%", color = Palette.Sky, fontSize = 13.sp, lineHeight = 21.sp)
+            if (message != null) Text(message!!, color = Palette.Ink, fontSize = 13.sp, lineHeight = 21.sp)
+            if (errorDetail.isNotBlank()) Text("直近の失敗：$errorDetail", color = Palette.Orange, fontSize = 12.sp, lineHeight = 19.sp)
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                TapTarget(onClick = {
+                    if (busy) return@TapTarget
+                    busy = true; message = null
+                    scope.launch {
+                        val st = withContext(Dispatchers.IO) { onDeviceAi(store).status(force = true) }
+                        statusName = store.onDeviceAiStatus.ifBlank { st.name }
+                        if (st == OnDeviceStatus.CHECK_FAILED) statusName = "CHECK_FAILED"
+                        errorDetail = store.onDeviceAiError
+                        busy = false
+                    }
+                }, pressStyle = true) {
+                    Box(Modifier.clip(RoundedCornerShape(999.dp)).background(tintBrush(Palette.SkyBg)).padding(horizontal = 16.dp, vertical = 9.dp)) {
+                        Text("状態を確認", color = Palette.Sky, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                    }
+                }
+                TapTarget(onClick = {
+                    if (busy) return@TapTarget
+                    busy = true; message = null; progress = 0
+                    scope.launch {
+                        val ok = withContext(Dispatchers.IO) { onDeviceAi(store).prepareModel { p -> progress = p } }
+                        progress = null
+                        statusName = store.onDeviceAiStatus
+                        errorDetail = store.onDeviceAiError
+                        message = if (ok) "モデルの準備ができました" else "ダウンロードできませんでした"
+                        busy = false
+                    }
+                }, pressStyle = true) {
+                    Box(Modifier.clip(RoundedCornerShape(999.dp)).background(tintBrush(Palette.SkyBg)).padding(horizontal = 16.dp, vertical = 9.dp)) {
+                        Text("モデルを準備", color = Palette.Sky, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                    }
+                }
+                TapTarget(onClick = {
+                    if (busy) return@TapTarget
+                    busy = true; message = null
+                    scope.launch {
+                        val answer = withContext(Dispatchers.IO) { onDeviceAi(store).verifyGeneration() }
+                        statusName = store.onDeviceAiStatus
+                        errorDetail = store.onDeviceAiError
+                        message = if (answer != null) "生成できました：$answer" else "生成できませんでした"
+                        busy = false
+                    }
+                }, pressStyle = true) {
+                    Box(Modifier.clip(RoundedCornerShape(999.dp)).background(tintBrush(Palette.SkyBg)).padding(horizontal = 16.dp, vertical = 9.dp)) {
+                        Text("生成を試す", color = Palette.Sky, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                    }
+                }
+            }
+        }
+    }
+}
+
 @Composable
 fun CustomizeScreen(
     aiKeySet: Boolean, onBack: () -> Unit, onOpenAiSettings: () -> Unit, onExport: () -> Unit, onOpenImport: () -> Unit,
     dayFeedEnabled: Boolean = false, dayFeedPermMissing: Boolean = false, onToggleDayFeed: (Boolean) -> Unit = {},
-    monitoringEnabled: Boolean = false, monitoringRunning: Boolean = false, onToggleMonitoring: (Boolean) -> Unit = {}
+    monitoringEnabled: Boolean = false, monitoringRunning: Boolean = false, onToggleMonitoring: (Boolean) -> Unit = {},
+    stateStore: StateStore? = null
 ) {
     Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp)) {
         Spacer(Modifier.height(12.dp))
@@ -883,6 +961,7 @@ Box(Modifier.clip(RoundedCornerShape(999.dp)).background(tintBrush(Palette.SkyBg
 }
                 }
             }
+            if (stateStore != null) OnDeviceAiCard(stateStore)
             Box(Modifier.fillMaxWidth().glass(20, Palette.GlassCard).padding(16.dp)) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
