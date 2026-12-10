@@ -156,14 +156,20 @@ fun WizardScreen(
 ) {
     val context = LocalContext.current
     val apps = rememberApps() ?: emptyList()
-    val bondedDevices = remember(triggerName) {
-        if (triggerName == TriggerType.BLUETOOTH.name) {
-            try {
-                @Suppress("DEPRECATION") val ad = android.bluetooth.BluetoothAdapter.getDefaultAdapter()
-                ad?.bondedDevices?.map { (it.name ?: "機器") to it.address } ?: emptyList()
-            } catch (e: Exception) { emptyList() }
-        } else emptyList()
+    // 機器一覧は、許可して戻ってきたとき（画面の再開・許可の窓の結果）にも読み直す
+    var btTick by remember { mutableIntStateOf(0) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val obs = LifecycleEventObserver { _, e -> if (e == Lifecycle.Event.ON_RESUME) btTick++ }
+        lifecycleOwner.lifecycle.addObserver(obs)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
     }
+    val bondedDevices = remember(triggerName, btTick) {
+        if (triggerName == TriggerType.BLUETOOTH.name) Engine.bondedBluetoothDevices(context) else emptyList()
+    }
+    // 機器が0件のままでも案内文が切り替わるよう、許可の状態も同じ合図で読み直して渡す
+    val btGranted = remember(btTick) { Engine.hasBluetoothPermission(context) }
+    val askBt = rememberPermissionRequester("bt") { btTick++ }
     var showAdvanced by rememberSaveable { mutableStateOf(false) }
     val scroll = key(step) { rememberScrollState() }
     val scope = rememberCoroutineScope()
@@ -192,7 +198,7 @@ fun WizardScreen(
                                 Column { Text("${t.icon} ${t.label}", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = if (selected) Palette.Pink else Palette.Ink); if (t.detail.isNotEmpty()) Text(t.detail, color = Palette.InkSoft, fontSize = 15.sp, lineHeight = 24.sp) }
                             }
                             if (selected) {
-                                TriggerDetailEditor(t, param, apps, bondedDevices, onParam, onOpenPicker, onMessage)
+                                TriggerDetailEditor(t, param, apps, bondedDevices, onParam, onOpenPicker, onMessage, btGranted = btGranted, onRequestBt = askBt)
                             }
                         }
                     }
@@ -319,7 +325,9 @@ private fun TriggerDetailEditor(
     bondedDevices: List<Pair<String, String>>,
     onParam: (String) -> Unit,
     onOpenPicker: (String) -> Unit,
-    onMessage: (String) -> Unit
+    onMessage: (String) -> Unit,
+    btGranted: Boolean = true,
+    onRequestBt: () -> Unit = {}
 ) {
     val context = LocalContext.current
     Column(Modifier.fillMaxWidth().padding(start = 8.dp, end = 4.dp, bottom = 4.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -425,7 +433,18 @@ private fun TriggerDetailEditor(
                         Chip(devName, param == addr, Palette.Pink, onClick = { onParam(addr) })
                     }
                 }
-                if (bondedDevices.isEmpty()) Text("機器の名前を出すには許可が要ります。保存後の案内で許可できます（「すべて」なら今でも動きます）", color = Palette.InkSoft, fontSize = 13.sp)
+                if (bondedDevices.isEmpty()) {
+                    if (btGranted) {
+                        Text("ペアリング済みの機器がありません（「すべて」なら今でも動きます）", color = Palette.InkSoft, fontSize = 13.sp)
+                    } else {
+                        Text("機器の名前を出すには「近くのデバイス」の許可が要ります（「すべて」なら今でも動きます）", color = Palette.InkSoft, fontSize = 13.sp)
+                        TapTarget(onClick = onRequestBt, pressStyle = true) {
+                            Box(Modifier.clip(RoundedCornerShape(999.dp)).background(tintBrush(Palette.PinkBg)).padding(horizontal = 16.dp, vertical = 9.dp)) {
+                                Text("許可して機器を出す", color = Palette.Pink, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                            }
+                        }
+                    }
+                }
             }
             TriggerType.APP_LAUNCH, TriggerType.APP_CLOSED -> {
                 val selLabel = apps.firstOrNull { it.pkg == param }?.label
@@ -494,7 +513,7 @@ private fun UseHereButton(hasPoint: Boolean, onMessage: (String) -> Unit, onLoca
             Engine.hasLocationPermission(context) -> fill()
             // 何度も断ると許可の窓が出なくなるので、そのときは設定画面を開く
             denied && activity?.shouldShowRequestPermissionRationale(android.Manifest.permission.ACCESS_FINE_LOCATION) == false ->
-                context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply { data = Uri.parse("package:" + context.packageName) })
+                PermNav.openSettings(context, PermNav.appDetailsIntent(context))
             else -> launcher.launch(arrayOf(android.Manifest.permission.ACCESS_FINE_LOCATION, android.Manifest.permission.ACCESS_COARSE_LOCATION))
         }
     }.glass(20, Palette.GlassCard).padding(16.dp)) {
