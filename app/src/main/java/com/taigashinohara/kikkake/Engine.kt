@@ -14,6 +14,9 @@ import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlin.coroutines.resume
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -127,6 +130,36 @@ object Engine {
             ) { location: android.location.Location? -> onResult(location?.let { it.latitude to it.longitude }) }
         } catch (_: SecurityException) {
             onResult(null)
+        }
+    }
+
+    const val LOCATION_PROBE_TIMEOUT_MS = 20_000L
+
+    // 裏からでもその場で1回測る。テストでは差し替える
+    internal var locationProbe: suspend (Context, Long) -> Pair<Double, Double>? = { context, timeoutMs -> measureLatLngOnce(context, timeoutMs) }
+
+    // 位置を1回だけ測り、時間内に取れなければ null。測位の要求は時間切れで取り消す
+    suspend fun measureLatLngOnce(context: Context, timeoutMs: Long): Pair<Double, Double>? {
+        if (!hasLocationPermission(context)) return null
+        val lm = context.getSystemService(android.location.LocationManager::class.java) ?: return null
+        val enabled = runCatching { lm.getProviders(true) }.getOrDefault(emptyList())
+        val provider = listOf("fused", "network", "gps").firstOrNull { it in enabled } ?: return null
+        return withTimeoutOrNull(timeoutMs) {
+            suspendCancellableCoroutine { cont ->
+                val signal = android.os.CancellationSignal()
+                cont.invokeOnCancellation { signal.cancel() }
+                try {
+                    androidx.core.location.LocationManagerCompat.getCurrentLocation(
+                        lm, provider, signal, java.util.concurrent.Executor { it.run() }
+                    ) { location: android.location.Location? ->
+                        if (cont.isActive) cont.resume(location?.let { it.latitude to it.longitude })
+                    }
+                } catch (_: SecurityException) {
+                    if (cont.isActive) cont.resume(null)
+                } catch (_: IllegalArgumentException) {
+                    if (cont.isActive) cont.resume(null)
+                }
+            }
         }
     }
 
@@ -752,7 +785,7 @@ object Engine {
                 StepResult.Done
             }
         }
-        ActionType.LOCATION_NOTIFY, ActionType.WEATHER_NOTIFY -> locationNotification(context, macro, item.type == ActionType.WEATHER_NOTIFY)
+        ActionType.LOCATION_NOTIFY, ActionType.WEATHER_NOTIFY -> locationNotification(context, macro, item.type == ActionType.WEATHER_NOTIFY, manual)
         ActionType.WAIT -> {
             val seconds = Logic.waitSeconds(item.param)
             if (Logic.waitUsesAlarm(item.param)) {
@@ -897,10 +930,16 @@ object Engine {
         else StepResult.Failed("予定を追加できませんでした")
     }
 
-    private fun locationNotification(context: Context, macro: Macro, weather: Boolean): StepResult {
+    private suspend fun locationNotification(context: Context, macro: Macro, weather: Boolean, manual: Boolean): StepResult {
         if (!canShowRunNotifications(context)) return StepResult.Failed("結果を表示する通知を許可してください")
         if (!hasLocationPermission(context)) return StepResult.Failed("正確な位置情報を許可してください")
-        val point = lastKnownLatLng(context) ?: return StepResult.Failed("現在地を取得できませんでした")
+        // 15分以内の記録が無ければ、裏からでもその場で1回だけ測る
+        val point = lastKnownLatLng(context) ?: locationProbe(context, LOCATION_PROBE_TIMEOUT_MS)
+            ?: return StepResult.Failed(
+                if (!manual && Build.VERSION.SDK_INT >= 29 && !hasBackgroundLocation(context))
+                    "裏から現在地を測るには、位置情報を「常に許可」にしてください"
+                else "現在地を取得できませんでした"
+            )
         val text = if (weather) {
             fetchWeather(point.first, point.second) ?: return StepResult.Failed("天気情報を取得できませんでした")
         } else {
@@ -1113,6 +1152,7 @@ object Engine {
             }
             macros
         }
+        PlaceFences.sync(context, force)
     }
 
     // 端末状態（集中モード／省電力／機内モード）のエッジ検出。レシーバーと定期チェックの両方から呼ばれる
@@ -1191,34 +1231,52 @@ object Engine {
         StateStore(context).placeState = ""
     }
 
+    private val placeLock = Any()
+
+    // 位置更新（監視サービス）からの確認。ジオフェンスの取りこぼしを拾う役も兼ねる
     fun checkLocations(context: Context, location: android.location.Location) {
         if (!location.hasAccuracy() || location.accuracy > 100f ||
             android.os.SystemClock.elapsedRealtimeNanos() - location.elapsedRealtimeNanos > TimeUnit.MINUTES.toNanos(20)) return
         val targets = MacroStore(context).load().filter { it.enabled && it.trigger == TriggerType.LOCATION }
         if (targets.isEmpty()) return
-        val state = StateStore(context)
-        val previous = state.placeState.split(",")
-            .associate { it.substringBefore("=") to (it.substringAfter("=") == "1") }
-        val updated = mutableMapOf<String, Boolean>()
-        for (macro in targets) {
-            val coordinates = macro.triggerParam.substringAfter("@", "").substringBefore("@").split(",")
-            val lat = coordinates.getOrNull(0)?.toDoubleOrNull()?.takeIf { it in -90.0..90.0 } ?: continue
-            val lng = coordinates.getOrNull(1)?.toDoubleOrNull()?.takeIf { it in -180.0..180.0 } ?: continue
-            val distance = FloatArray(1)
-            android.location.Location.distanceBetween(location.latitude, location.longitude, lat, lng, distance)
-            val key = "${macro.id}:${macro.triggerParam.hashCode()}"
-            val before = previous[key]
-            val inside = when {
-                distance[0] + location.accuracy <= 200f -> true
-                distance[0] - location.accuracy > 200f -> false
-                else -> before ?: continue
+        val fire = mutableListOf<Macro>()
+        synchronized(placeLock) {
+            val state = StateStore(context)
+            val previous = Logic.parsePlaceState(state.placeState)
+            val updated = mutableMapOf<String, Boolean>()
+            for (macro in targets) {
+                val (lat, lng) = Logic.placePoint(macro.triggerParam) ?: continue
+                val distance = FloatArray(1)
+                android.location.Location.distanceBetween(location.latitude, location.longitude, lat, lng, distance)
+                val key = Logic.placeKey(macro.id, macro.triggerParam)
+                val before = previous[key]
+                val inside = Logic.placeInside(distance[0], location.accuracy, before) ?: continue
+                updated[key] = inside
+                if (Logic.placeFires(before, inside, macro.triggerParam.startsWith("leave@"))) fire += macro
             }
-            updated[key] = inside
-            if (before != null && before != inside && (macro.triggerParam.startsWith("leave@") != inside)) {
-                MacroRunWorker.enqueue(context, macro)
-            }
+            state.placeState = Logic.formatPlaceState(updated)
         }
-        state.placeState = updated.entries.joinToString(",") { "${it.key}=${if (it.value) 1 else 0}" }
+        fire.forEach { MacroRunWorker.enqueue(context, it) }
+    }
+
+    // ジオフェンスの出入り。位置更新と同じ内外の記録を更新するので、両方から二重に動くことはない
+    fun onPlaceTransition(context: Context, keys: Collection<String>, inside: Boolean): Int {
+        val targets = MacroStore(context).load().filter { it.enabled && it.trigger == TriggerType.LOCATION }
+        val fire = mutableListOf<Macro>()
+        synchronized(placeLock) {
+            val state = StateStore(context)
+            val places = Logic.parsePlaceState(state.placeState).toMutableMap()
+            for (key in keys) {
+                val macro = targets.find { Logic.placeKey(it.id, it.triggerParam) == key } ?: continue
+                val before = places[key]
+                places[key] = inside
+                if (Logic.placeFires(before, inside, macro.triggerParam.startsWith("leave@"), confirmedTransition = true)) fire += macro
+            }
+            state.placeState = Logic.formatPlaceState(places)
+        }
+        // ジオフェンスの知らせは、裏からの前面サービス開始が認められる場面。遅れないようその場で動かす
+        fire.forEach { MacroRunService.start(context, it) }
+        return fire.size
     }
 
     fun checkBattery(context: Context, previous: Int, level: Int) {
