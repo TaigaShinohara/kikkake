@@ -28,12 +28,13 @@
   権限まわりの修正（別作業）が main に入って `./build.sh :app:lintRelease` が通るようになったら、CI の
   Unit tests の後に `./gradlew :app:lintRelease` を足す。
 
-## テスト構成（全96件、2026-12-10）
+## テスト構成（全109件、2026-12-10）
 
 | クラス | 件数 | 内容 |
 |---|---|---|
 | LogicTest | 36 | 純ロジック |
 | AutomationRegressionTest | 16 | Robolectric で Engine・受け口・保存の回帰（AI の前面待ち、壊れた1件の読み飛ばし等） |
+| SafeSettingsTest | 13 | 端末設定を変える動作の保存と復元（PR #26） |
 | ScreenFlowTest | 15 | 実物の KikkakeApp を描いた画面遷移 |
 | OnDeviceAiTest | 9 | 端末AI の状態遷移 |
 | ShortcutDraftTest | 7 | 自然文からの下書き |
@@ -160,6 +161,6 @@ Roborazzi は Robolectric のネイティブグラフィクス上でそのまま
 
 - run-tests.sh を `~/workspace/tools`（旧VM用）依存から、`./gradlew :app:testDebugUnitTest` 直実行へ改めた。
   JDK は `scripts/find-jdk.sh` で自動選択。
-- verify（このMac、temurin-17 を自動選択）：全96件合格（ゴールデン9枚と一致）。
+- verify（このMac、temurin-17 を自動選択）：全96件合格（ゴールデン9枚と一致）。main（PR #26）へ rebase 後は全109件で再確認。
 - 照合が効いていることの確認：feed_first.png を別画像に差し替えて `./run-tests.sh verify --tests '*ScreenshotTest'` を
   回すと feed_firstCards が失敗した（確認後に元へ戻した）。
