@@ -1,0 +1,270 @@
+package com.taigashinohara.kikkake
+
+import android.Manifest
+import android.app.Application
+import android.app.Notification
+import android.app.NotificationManager
+import android.content.Context
+import android.content.Intent
+import android.location.Location
+import android.os.SystemClock
+import androidx.test.core.app.ApplicationProvider
+import androidx.work.Configuration
+import androidx.work.WorkInfo
+import androidx.work.WorkManager
+import androidx.work.WorkQuery
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+
+// 裏での実行の確実性（時刻・場所・現在地）の回帰テスト
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
+class BackgroundReliabilityTest {
+    private val app get() = ApplicationProvider.getApplicationContext<Application>()
+    private val store get() = MacroStore(app)
+    private val originalProbe = Engine.locationProbe
+    private val originalStarter = MacroRunService.startForeground
+
+    @Before
+    fun reset() {
+        for (name in listOf("state", "preferences", "macros")) {
+            app.getSharedPreferences(name, Context.MODE_PRIVATE).edit().clear().commit()
+        }
+        shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        if (!WorkManager.isInitialized()) WorkManager.initialize(app, Configuration.Builder().build())
+        while (shadowOf(app).nextStartedService != null) Unit
+    }
+
+    @After
+    fun restore() {
+        Engine.locationProbe = originalProbe
+        MacroRunService.startForeground = originalStarter
+    }
+
+    // ---- 判定ロジック ----
+
+    @Test
+    fun placePointReadsArriveAndLeaveParams() {
+        assertEquals(35.5 to 139.25, Logic.placePoint("arrive@35.5,139.25"))
+        assertEquals(35.5 to 139.25, Logic.placePoint("leave@35.5,139.25@家"))
+        assertNull(Logic.placePoint("arrive@"))
+        assertNull(Logic.placePoint("arrive@95,139"))
+        assertNull(Logic.placePoint("arrive@35,abc"))
+    }
+
+    @Test
+    fun placeInsideUsesAccuracyAndKeepsThePreviousAnswerWhenUnsure() {
+        assertEquals(true, Logic.placeInside(150f, 30f, null))
+        assertEquals(false, Logic.placeInside(260f, 30f, null))
+        // 境目（誤差の円が半径をまたぐ）では前回のまま
+        assertNull(Logic.placeInside(190f, 30f, null))
+        assertEquals(true, Logic.placeInside(190f, 30f, true))
+        assertEquals(false, Logic.placeInside(190f, 30f, false))
+    }
+
+    @Test
+    fun placeFiresOnlyOnARealCrossingInTheRightDirection() {
+        // 着いたら
+        assertTrue(Logic.placeFires(before = false, inside = true, leave = false))
+        assertFalse(Logic.placeFires(before = true, inside = false, leave = false))
+        assertFalse(Logic.placeFires(before = true, inside = true, leave = false))
+        // 離れたら
+        assertTrue(Logic.placeFires(before = true, inside = false, leave = true))
+        assertFalse(Logic.placeFires(before = false, inside = true, leave = true))
+        // 位置更新の最初の観測では動かさないが、ジオフェンスの出入りは本物の出入りなので動かす
+        assertFalse(Logic.placeFires(before = null, inside = true, leave = false))
+        assertTrue(Logic.placeFires(before = null, inside = true, leave = false, confirmedTransition = true))
+        assertFalse(Logic.placeFires(before = null, inside = true, leave = true, confirmedTransition = true))
+    }
+
+    @Test
+    fun placeStateRoundTrips() {
+        val state = mapOf("1:10" to true, "2:-5" to false)
+        assertEquals(state, Logic.parsePlaceState(Logic.formatPlaceState(state)))
+        assertTrue(Logic.parsePlaceState("").isEmpty())
+    }
+
+    @Test
+    fun locationUpdatesAreSparseOnlyWhenGeofencesWatch() {
+        assertEquals(15 * 60_000L, Logic.placeUpdateIntervalMs(fencesAvailable = true))
+        assertTrue(Logic.placeUpdateIntervalMs(fencesAvailable = false) <= 5 * 60_000L)
+        assertTrue(Logic.placeUpdateDistanceM(fencesAvailable = false) < Logic.placeUpdateDistanceM(fencesAvailable = true))
+    }
+
+    // ---- 場所：ジオフェンスと位置更新が同じ記録を使い、二重に動かない ----
+
+    @Test
+    fun geofenceEnterRunsArriveOnceAndTheLaterPollDoesNotRepeatIt() {
+        val macro = Macro(41, "家に着いたら", TriggerType.LOCATION, "arrive@35.0,139.0", listOf(ActionItem(ActionType.NOTIFICATION, "おかえり")), enabled = true)
+        store.save(listOf(macro))
+        val key = Logic.placeKey(macro.id, macro.triggerParam)
+
+        assertEquals(1, Engine.onPlaceTransition(app, listOf(key), inside = true))
+        assertEquals(MacroRunService::class.java.name, shadowOf(app).nextStartedService?.component?.className)
+        // 同じ知らせが重ねて届いても、もう一度は動かさない
+        assertEquals(0, Engine.onPlaceTransition(app, listOf(key), inside = true))
+
+        val before = workCount()
+        Engine.checkLocations(app, location(35.0, 139.0))
+        assertEquals(before, workCount())
+        assertEquals(true, Logic.parsePlaceState(StateStore(app).placeState)[key])
+    }
+
+    @Test
+    fun geofenceExitRunsLeaveButNotArrive() {
+        val leave = Macro(42, "家を出たら", TriggerType.LOCATION, "leave@35.0,139.0", listOf(ActionItem(ActionType.NOTIFICATION)), enabled = true)
+        val arrive = Macro(43, "家に着いたら", TriggerType.LOCATION, "arrive@35.0,139.0", listOf(ActionItem(ActionType.NOTIFICATION)), enabled = true)
+        store.save(listOf(leave, arrive))
+        val keys = listOf(Logic.placeKey(leave.id, leave.triggerParam), Logic.placeKey(arrive.id, arrive.triggerParam))
+        assertEquals(1, Engine.onPlaceTransition(app, keys, inside = false))
+        val started = shadowOf(app).nextStartedService
+        assertEquals(leave.id, started?.getLongExtra(Engine.EXTRA_MACRO_ID, -1L))
+        assertNull(shadowOf(app).nextStartedService)
+    }
+
+    @Test
+    fun pollStillCatchesACrossingTheGeofenceMissed() {
+        val macro = Macro(44, "駅に着いたら", TriggerType.LOCATION, "arrive@35.0,139.0", listOf(ActionItem(ActionType.NOTIFICATION)), enabled = true)
+        store.save(listOf(macro))
+        Engine.checkLocations(app, location(35.01, 139.0)) // 約1.1km 離れた所で最初の観測（動かさない）
+        val before = workCount()
+        Engine.checkLocations(app, location(35.0, 139.0))
+        assertEquals(before + 1, workCount())
+    }
+
+    @Test
+    fun geofencesAreNotWantedWithoutWatchingOrAlwaysLocation() {
+        store.save(listOf(Macro(45, "家", TriggerType.LOCATION, "arrive@35.0,139.0", enabled = true)))
+        shadowOf(app).grantPermissions(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_BACKGROUND_LOCATION)
+        assertTrue(PlaceFences.desired(app).isEmpty())
+        StateStore(app).deviceMonitoringEnabled = true
+        assertEquals(setOf(Logic.placeKey(45, "arrive@35.0,139.0")), PlaceFences.desired(app).keys)
+        shadowOf(app).denyPermissions(Manifest.permission.ACCESS_BACKGROUND_LOCATION)
+        assertTrue(PlaceFences.desired(app).isEmpty())
+    }
+
+    // ---- 時刻：アラームからその場で前面サービスへ。断られた時だけ Worker ----
+
+    @Test
+    fun timeAlarmStartsTheRunServiceImmediately() {
+        val macro = Macro(51, "朝", TriggerType.TIME, "07:00", listOf(ActionItem(ActionType.NOTIFICATION, "おはよう")), enabled = true)
+        store.save(listOf(macro))
+        val before = workCount()
+        AlarmReceiver.handle(app, Intent(app, AlarmReceiver::class.java)
+            .putExtra(Engine.EXTRA_MACRO_ID, macro.id)
+            .putExtra(Engine.EXTRA_SCHEDULE, macro.scheduleIdentity()))
+        val started = shadowOf(app).nextStartedService
+        assertEquals(MacroRunService::class.java.name, started?.component?.className)
+        assertEquals(macro.id, started?.getLongExtra(Engine.EXTRA_MACRO_ID, -1L))
+        assertEquals(before, workCount())
+    }
+
+    @Test
+    fun refusedForegroundStartFallsBackToTheWorker() {
+        MacroRunService.startForeground = { _, _ -> throw IllegalStateException("not allowed") }
+        val macro = Macro(52, "朝", TriggerType.TIME, "07:00", listOf(ActionItem(ActionType.NOTIFICATION, "おはよう")), enabled = true)
+        store.save(listOf(macro))
+        val before = workCount()
+        AlarmReceiver.handle(app, Intent(app, AlarmReceiver::class.java)
+            .putExtra(Engine.EXTRA_MACRO_ID, macro.id)
+            .putExtra(Engine.EXTRA_SCHEDULE, macro.scheduleIdentity()))
+        assertEquals(before + 1, workCount())
+    }
+
+    @Test
+    fun runServiceExecutesTheMacroInTheForeground() {
+        val macro = Macro(53, "朝", TriggerType.TIME, "07:00", listOf(ActionItem(ActionType.NOTIFICATION, "サービスから")), enabled = true)
+        store.save(listOf(macro))
+        val intent = Intent(app, MacroRunService::class.java)
+            .putExtra(Engine.EXTRA_MACRO_ID, macro.id)
+            .putExtra("identity", macro.executionIdentity())
+        val controller = Robolectric.buildService(MacroRunService::class.java, intent).create().startCommand(0, 1)
+        assertTrue(shadowOf(controller.get()).isLastForegroundNotificationAttached || shadowOf(controller.get()).lastForegroundNotification != null)
+        assertTrue(waitForNotification("サービスから"))
+    }
+
+    @Test
+    fun runServiceSkipsAnEditedMacro() {
+        val macro = Macro(54, "朝", TriggerType.TIME, "07:00", listOf(ActionItem(ActionType.NOTIFICATION, "古い内容")), enabled = true)
+        store.save(listOf(macro))
+        val intent = Intent(app, MacroRunService::class.java)
+            .putExtra(Engine.EXTRA_MACRO_ID, macro.id)
+            .putExtra("identity", "stale")
+        Robolectric.buildService(MacroRunService::class.java, intent).create().startCommand(0, 1)
+        assertFalse(waitForNotification("古い内容", timeoutMs = 800))
+    }
+
+    // ---- 現在地・天気：最終位置が無ければその場で測る ----
+
+    @Test
+    fun locationNotifyMeasuresOnceWhenNoRecentFix() = runBlocking {
+        shadowOf(app).grantPermissions(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_BACKGROUND_LOCATION)
+        var probes = 0
+        Engine.locationProbe = { _, timeout -> probes++; assertTrue(timeout in 1..Engine.LOCATION_PROBE_TIMEOUT_MS); 35.68123 to 139.76712 }
+        val macro = Macro(61, "現在地", TriggerType.TIME, "07:00", listOf(ActionItem(ActionType.LOCATION_NOTIFY)), enabled = true)
+        store.save(listOf(macro))
+        val result = Engine.execute(app, macro)
+        assertEquals(result.message, "ok", result.status)
+        assertEquals(1, probes)
+        assertTrue(waitForNotification("35.68123"))
+    }
+
+    @Test
+    fun locationNotifyExplainsAlwaysPermissionWhenBackgroundProbeFails() = runBlocking {
+        shadowOf(app).grantPermissions(Manifest.permission.ACCESS_FINE_LOCATION)
+        shadowOf(app).denyPermissions(Manifest.permission.ACCESS_BACKGROUND_LOCATION)
+        Engine.locationProbe = { _, _ -> null }
+        val macro = Macro(62, "現在地", TriggerType.TIME, "07:00", listOf(ActionItem(ActionType.LOCATION_NOTIFY)), enabled = true)
+        store.save(listOf(macro))
+        val result = Engine.execute(app, macro)
+        assertEquals("fail", result.status)
+        assertTrue(result.message, result.message.contains("常に許可"))
+        // 画面から試した時は「常に許可」を求めない
+        val manual = Engine.execute(app, macro, manual = true)
+        assertTrue(manual.message, manual.message.contains("現在地を取得できませんでした"))
+    }
+
+    @Test
+    fun measuringGivesUpQuietlyWithoutPermission() = runBlocking {
+        shadowOf(app).denyPermissions(Manifest.permission.ACCESS_FINE_LOCATION)
+        assertNull(Engine.measureLatLngOnce(app, 200))
+    }
+
+    private fun location(lat: Double, lng: Double) = Location("gps").apply {
+        latitude = lat
+        longitude = lng
+        accuracy = 10f
+        time = System.currentTimeMillis()
+        elapsedRealtimeNanos = SystemClock.elapsedRealtimeNanos()
+    }
+
+    private fun waitForNotification(text: String, timeoutMs: Long = 5_000): Boolean {
+        val end = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < end) {
+            val texts = shadowOf(app.getSystemService(NotificationManager::class.java)).allNotifications
+                .mapNotNull { it.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString() }
+            if (texts.any { it.contains(text) }) return true
+            Thread.sleep(50)
+        }
+        return false
+    }
+
+    private fun workCount(): Int = Executors.newSingleThreadExecutor().submit<List<WorkInfo>> {
+        WorkManager.getInstance(app).getWorkInfos(
+            WorkQuery.Builder.fromStates(listOf(WorkInfo.State.ENQUEUED, WorkInfo.State.RUNNING, WorkInfo.State.BLOCKED)).build()
+        ).get(5, TimeUnit.SECONDS)
+    }.get(8, TimeUnit.SECONDS).size
+}

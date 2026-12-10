@@ -129,6 +129,7 @@ class DeviceMonitorService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == STOP) {
             StateStore(this).deviceMonitoringEnabled = false
+            PlaceFences.sync(this)
             stopSelf()
             return START_NOT_STICKY
         }
@@ -177,7 +178,9 @@ class DeviceMonitorService : Service() {
     private fun startLocationUpdates() {
         for (provider in locations.getProviders(true)) {
             if (provider == LocationManager.PASSIVE_PROVIDER) continue
-            if (runCatching { locations.requestLocationUpdates(provider, 15 * 60_000L, 100f, locationListener, mainLooper) }.isSuccess) {
+            // ジオフェンスが使える端末では確認用に間をあけ、使えない端末では間を詰める（Logic.placeUpdateIntervalMs）
+            val fences = PlaceFences.available(this)
+            if (runCatching { locations.requestLocationUpdates(provider, Logic.placeUpdateIntervalMs(fences), Logic.placeUpdateDistanceM(fences), locationListener, mainLooper) }.isSuccess) {
                 locationRegistered = true
             }
         }
@@ -316,6 +319,7 @@ class DeviceMonitorService : Service() {
         val running = mutableRunning.asStateFlow()
 
         fun refresh(context: Context, fromForeground: Boolean = true) {
+            PlaceFences.sync(context)
             val intent = Intent(context, DeviceMonitorService::class.java).putExtra(FROM_FOREGROUND, fromForeground)
             val enabled = StateStore(context).deviceMonitoringEnabled &&
                 MacroStore(context).load().any { it.enabled && it.trigger.needsDeviceMonitor }
