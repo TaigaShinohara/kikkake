@@ -9,6 +9,7 @@ local.properties
 
 # Secrets (never commit)
 .env
+.env.*
 .kotlin/
 *.hprof
 *.keystore
