@@ -1443,6 +1443,7 @@ fun permKeyLabel(key: String): String = when (key) {
     "usage" -> "使用状況"
     "location", "wifi" -> "位置情報"
     "location_service" -> "位置情報オン"
+    "location_always" -> "位置情報の常時許可"
     "bt" -> "Bluetooth"
     "monitor" -> "バックグラウンド監視"
     "notiflisten" -> "通知へのアクセス"
