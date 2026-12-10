@@ -105,7 +105,7 @@ fun AppPickerScreen(title: String, selected: String, onSelect: (String) -> Unit,
                         bmp.asImageBitmap().also { AppIconCache.put(app.pkg, it) }
                     } catch (e: Exception) { null }
                 }
-                Box(Modifier.fillMaxWidth().pressable { onSelect(app.pkg) }.glass(16, if (sel) Palette.PinkBg else Palette.GlassCard).padding(16.dp)) {
+                Box(Modifier.fillMaxWidth().pressable(selected = sel) { onSelect(app.pkg) }.glass(16, if (sel) Palette.PinkBg else Palette.GlassCard).padding(16.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         if (iconBmp != null) Image(iconBmp, contentDescription = null, modifier = Modifier.size(32.dp))
                         Text(app.label, fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal, color = if (sel) Palette.Pink else Palette.Ink, fontSize = 15.sp)
@@ -188,7 +188,7 @@ fun WizardScreen(
                         Text(g, fontWeight = FontWeight.Bold, fontSize = 14.sp, color = Palette.InkSoft)
                         TriggerType.values().filter { it.group == g }.forEach { t ->
                             val selected = triggerName == t.name
-                            Box(Modifier.fillMaxWidth().pressable { onTrigger(t.name) }.glass(20, if (selected) Palette.PinkBg else Palette.GlassCard).padding(16.dp)) {
+                            Box(Modifier.fillMaxWidth().pressable(selected = selected) { onTrigger(t.name) }.glass(20, if (selected) Palette.PinkBg else Palette.GlassCard).padding(16.dp)) {
                                 Column { Text("${t.icon} ${t.label}", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = if (selected) Palette.Pink else Palette.Ink); if (t.detail.isNotEmpty()) Text(t.detail, color = Palette.InkSoft, fontSize = 15.sp, lineHeight = 24.sp) }
                             }
                             if (selected) {
