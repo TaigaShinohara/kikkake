@@ -583,13 +583,27 @@ object Engine {
         ActionType.BRIGHTNESS_UP, ActionType.BRIGHTNESS_DOWN -> writeSettings(context) {
             val resolver = context.contentResolver
             val state = StateStore(context)
-            val current = Settings.System.getInt(resolver, Settings.System.SCREEN_BRIGHTNESS, 140)
-            val restore = item.type == ActionType.BRIGHTNESS_UP
-            if (!restore && state.brightnessPrev < 0) state.brightnessPrev = current
-            val value = if (restore) Logic.restoredBrightness(state.brightnessPrev) else 30
-            if (restore) state.brightnessPrev = -1
-            Settings.System.putInt(resolver, Settings.System.SCREEN_BRIGHTNESS_MODE, Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL) &&
-                Settings.System.putInt(resolver, Settings.System.SCREEN_BRIGHTNESS, value)
+            if (item.type == ActionType.BRIGHTNESS_DOWN) {
+                // 下げる前の値と自動調整モードを両方覚える。続けて下げても最初の状態を守る
+                if (SafeSettings.brightnessToRestore(state.brightnessPrev, state.brightnessModePrev) == null) {
+                    state.brightnessPrev = Settings.System.getInt(resolver, Settings.System.SCREEN_BRIGHTNESS, 140)
+                    state.brightnessModePrev = Settings.System.getInt(resolver, Settings.System.SCREEN_BRIGHTNESS_MODE, SafeSettings.BRIGHTNESS_MODE_MANUAL)
+                }
+                Settings.System.putInt(resolver, Settings.System.SCREEN_BRIGHTNESS_MODE, Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL) &&
+                    Settings.System.putInt(resolver, Settings.System.SCREEN_BRIGHTNESS, SafeSettings.DIMMED_BRIGHTNESS)
+            } else {
+                val target = SafeSettings.brightnessToRestore(state.brightnessPrev, state.brightnessModePrev)
+                if (target == null) true // 下げていなければ何も変えない（自動調整を手動に固定しない）
+                else {
+                    val ok = Settings.System.putInt(resolver, Settings.System.SCREEN_BRIGHTNESS, target.value) &&
+                        Settings.System.putInt(resolver, Settings.System.SCREEN_BRIGHTNESS_MODE, target.mode)
+                    if (ok) {
+                        state.brightnessPrev = -1
+                        state.brightnessModePrev = -1
+                    }
+                    ok
+                }
+            }
         }
         ActionType.ROTATE_OFF, ActionType.ROTATE_ON -> writeSettings(context) {
             Settings.System.putInt(context.contentResolver, Settings.System.ACCELEROMETER_ROTATION, if (item.type == ActionType.ROTATE_ON) 1 else 0)
@@ -598,9 +612,14 @@ object Engine {
             val resolver = context.contentResolver
             val current = Settings.System.getInt(resolver, Settings.System.SCREEN_OFF_TIMEOUT)
             val state = StateStore(context)
-            val next = if (current == Int.MAX_VALUE) state.screenTimeoutPrev.takeIf { it > 0 } ?: 120_000 else Int.MAX_VALUE
-            if (current in 1 until Int.MAX_VALUE) state.screenTimeoutPrev = current
-            Settings.System.putInt(resolver, Settings.System.SCREEN_OFF_TIMEOUT, next)
+            val plan = SafeSettings.screenKeep(current, state.screenTimeoutPrev, state.screenTimeoutApplied)
+            val ok = Settings.System.putInt(resolver, Settings.System.SCREEN_OFF_TIMEOUT, plan.next)
+            if (ok) {
+                state.screenTimeoutPrev = plan.saved
+                // 端末が値を丸めることがあるので、実際に入った値を覚えて次の「戻す」の判定に使う
+                state.screenTimeoutApplied = if (plan.saved > 0) Settings.System.getInt(resolver, Settings.System.SCREEN_OFF_TIMEOUT, plan.next) else -1
+            }
+            ok
         }
         ActionType.SILENT, ActionType.SILENT_OFF, ActionType.DND_ON, ActionType.DND_OFF -> {
             if (!hasDndAccess(context)) {
@@ -610,9 +629,17 @@ object Engine {
                     context.getSystemService(AudioManager::class.java).ringerMode =
                         if (item.type == ActionType.SILENT) AudioManager.RINGER_MODE_SILENT else AudioManager.RINGER_MODE_NORMAL
                 } else {
-                    // Android 15 以降は、このアプリの自動ルールだけを変更する
+                    // 「優先する通知のみ」にする。何を通すかは端末のおやすみモード設定に従い、通常はアラームが鳴る
+                    // （以前の「通知なし」はアラームまで止め、寝坊につながった）。
+                    // Android 15 以降（targetSdk 35+）は端末全体ではなく、このアプリの暗黙の自動ルールを ON／OFF する。
+                    // 解除（ALL）もこのアプリのルールを止めるだけで、利用者や他アプリが入れたおやすみモードは残る
+                    val on = item.type == ActionType.DND_ON
+                    StateStore(context).apply {
+                        dndSelfSetAt = System.currentTimeMillis()
+                        dndSelfSetOn = on
+                    }
                     context.getSystemService(NotificationManager::class.java).setInterruptionFilter(
-                        if (item.type == ActionType.DND_ON) NotificationManager.INTERRUPTION_FILTER_NONE else NotificationManager.INTERRUPTION_FILTER_ALL
+                        if (on) NotificationManager.INTERRUPTION_FILTER_PRIORITY else NotificationManager.INTERRUPTION_FILTER_ALL
                     )
                 }
                 StepResult.Done
@@ -684,11 +711,19 @@ object Engine {
         ActionType.WALLPAPER -> {
             val colors = mapOf("黒" to 0xFF212121.toInt(), "白" to 0xFFFAFAFA.toInt(), "ピンク" to 0xFFF8BBD0.toInt(),
                 "水色" to 0xFFB3E5FC.toInt(), "紫" to 0xFFE1BEE7.toInt(), "オレンジ" to 0xFFFFE0B2.toInt())
-            val bitmap = android.graphics.Bitmap.createBitmap(1080, 2400, android.graphics.Bitmap.Config.ARGB_8888)
+            val manager = android.app.WallpaperManager.getInstance(context)
+            val screen = context.resources.displayMetrics
+            val (width, height) = SafeSettings.wallpaperSize(
+                manager.desiredMinimumWidth, manager.desiredMinimumHeight,
+                maxOf(screen.widthPixels, 1), maxOf(screen.heightPixels, 1)
+            )
+            val bitmap = android.graphics.Bitmap.createBitmap(width, height, android.graphics.Bitmap.Config.ARGB_8888)
             try {
                 bitmap.eraseColor(colors[item.param] ?: 0xFF212121.toInt())
-                val manager = android.app.WallpaperManager.getInstance(context)
-                manager.setBitmap(bitmap, null, true, android.app.WallpaperManager.FLAG_SYSTEM or android.app.WallpaperManager.FLAG_LOCK)
+                // 今の壁紙は Android 14 以降の一般アプリでは読めず保存できない（getDrawable は SecurityException）。
+                // そのためホーム画面だけを変え、ロック画面は元の壁紙のまま残す。
+                // ロック画面がホームと共通の壁紙だった場合、システムが元の画像をロック画面側に残す
+                manager.setBitmap(bitmap, null, true, android.app.WallpaperManager.FLAG_SYSTEM)
                 StepResult.Done
             } finally {
                 bitmap.recycle()
@@ -1086,7 +1121,12 @@ object Engine {
         try {
             val nm = context.getSystemService(NotificationManager::class.java)
             val dndOn = nm.currentInterruptionFilter != NotificationManager.INTERRUPTION_FILTER_ALL && nm.currentInterruptionFilter != NotificationManager.INTERRUPTION_FILTER_UNKNOWN
-            fireStateTrigger(context, TriggerType.DND_STATE, st.stateDnd, dndOn) { st.stateDnd = it }
+            if (SafeSettings.isSelfCausedDndChange(st.dndSelfSetAt, st.dndSelfSetOn, System.currentTimeMillis(), dndOn)) {
+                // 自分の「おやすみモード」動作による変化。状態だけ覚えて、集中モードのきっかけは発火させない
+                st.stateDnd = if (dndOn) 1 else 0
+            } else {
+                fireStateTrigger(context, TriggerType.DND_STATE, st.stateDnd, dndOn) { st.stateDnd = it }
+            }
         } catch (e: Exception) { }
         try {
             val pm = context.getSystemService(android.os.PowerManager::class.java)

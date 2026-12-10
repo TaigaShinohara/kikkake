@@ -429,6 +429,7 @@ private fun DangerousActionExplanations(actions: List<ActionItem>) {
             val explanation = when (item.type) {
                 ActionType.WEATHER_NOTIFY -> "おおよその位置を Open-Meteo に送ります。"
                 ActionType.WEB_REQUEST -> "次の送信先にアクセスします。 ${item.param}"
+                ActionType.WALLPAPER -> "今のホーム画面の壁紙は保存できないため、元の写真には自動で戻せません。ロック画面の壁紙はそのままです。"
                 else -> item.param
             }
             Text(item.type.label, fontWeight = FontWeight.Bold)
