@@ -76,6 +76,10 @@ android {
 // android-all の取得方法（オフライン種まき）は run-tests.sh 側で指定する
 tasks.withType<Test>().configureEach {
     maxHeapSize = "1536m"
+    // スクショのゴールデン照合／再記録の切り替え。run-tests.sh が -Proborazzi.test.verify=true などで渡す
+    listOf("roborazzi.test.verify", "roborazzi.test.record").forEach { key ->
+        providers.gradleProperty(key).orNull?.let { systemProperty(key, it) }
+    }
 }
 
 // このVMでは Gradle の Test タスク自体が結果集計で落ちる（既知）ため、テストは JUnitCore で直接回す。
