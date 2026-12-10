@@ -4,37 +4,50 @@
 きっかけの JVM 検証の正本。エミュレータの無いビルド VM でも、画面の崩壊・真っ白・
 遷移破綻を交付前に捕まえるための仕組み。
 
-## 回し方
+## 回し方（2026-12-10 改訂：このMacと CI で同じ手順）
 
 ```bash
 ./run-tests.sh          # 全部実行（スクショはゴールデンと照合＝verify）
 ./run-tests.sh record   # 全部実行（スクショを再記録。目視確認してからゴールデンとして確定）
+./run-tests.sh ci       # 全部実行（スクショ照合なし。CI と同じ）
+./run-tests.sh verify --tests '*StoreSafetyTest'   # 追加の Gradle 引数はそのまま渡る
 ```
 
-- コンパイルは Gradle（build.sh 経由＝ビルド直列化ロック適用）、実行は JUnitCore を直接叩く。
-  Gradle の Test タスクはこの VM では結果集計で落ちる（Executor のループバック通信が遮断される／
-  集計 NPE）ため使わない。通常のマシンでは `gradle :app:testDebugUnitTest` でも同じテストが回る。
-- 実行クラスパスは `:app:printUnitTestClasspath` が `app/build/unitTestClasspath.txt` へ書き出す。
-  注意：Test タスクのクラスパスを inputs.files や taskDependencies 経由で配線すると、
-  Gradle が testDebugUnitTest 自体をグラフへ引き込み Executor が走って落ちる。
-  コンパイルタスクへだけ依存し doLast で遅延読みするのが正解（QRいっき読みと同方式）。
-- 注意2：本体クラスはクラスパス上の `runtime_app_classes_jar` の classes.jar 経由で読まれる。
-  その生成タスク（bundleDebugClassesToRuntimeJar）は Test タスクの依存にしかおらず、
-  printUnitTestClasspath の依存に入れておかないと、jar が古いまま（追加した画面が
-  NoSuchMethodError）／clean 後は無いまま（全件 NoClassDefFoundError）になる（2026-11-24 v2.3.0 で踏んだ）。
+- 中身は `./gradlew :app:testDebugUnitTest --rerun` に、Roborazzi の切り替え
+  （`-Proborazzi.test.verify=true`／`-Proborazzi.test.record=true`）を付けたもの。
+  `app/build.gradle.kts` の `tasks.withType<Test>` が、この Gradle プロパティをテスト JVM のシステムプロパティへ渡す。
+- JDK は `scripts/find-jdk.sh` が自動で選ぶ（17 か 21 で、このマシンで実際に `java -version` が通るもの）。
+  シェルの `JAVA_HOME` が別アーキテクチャ用の JDK（例：`/usr/local/opt/openjdk@17`、「Bad CPU type」で起動しない）を
+  指していても飛ばす。場所を固定したいときは `KIKKAKE_JAVA_HOME` を指定する。`gradle.properties` の
+  `org.gradle.java.home` は環境ごとに違うため使わない。
+- 署名鍵（`.local/`）が無い環境（CI、git worktree など）では `CI=true` として鍵なしで回す。
+- Gradle を直接回す場合は `./build.sh <タスク>`（JDK を選んでから `./gradlew` を呼ぶだけ）。
+- CI（`.github/workflows/ci.yml`）は `./gradlew :app:testDebugUnitTest`（照合なし）。スクショのゴールデン照合は
+  フォント差で環境により崩れるため、手元の `./run-tests.sh` で行う。
+- `lintRelease` は 2026-12-10 時点で WizardScreen.kt の MissingPermission 1件で失敗するため、CI には入れていない。
+  権限まわりの修正（別作業）が main に入って `./build.sh :app:lintRelease` が通るようになったら、CI の
+  Unit tests の後に `./gradlew :app:lintRelease` を足す。
 
-## テスト構成（全28件）
+## テスト構成（全109件、2026-12-10）
 
 | クラス | 件数 | 内容 |
 |---|---|---|
-| LogicTest | 17 | 純ロジック（従来分） |
-| ScreenFlowTest | 4 | Robolectric＋Compose テストルールで実物の KikkakeApp を描き、初回起動→オンボーディング表示／ホームのタイルと操作ラベル／ウィザード Step1→2→3 の遷移と条件チップ表示／ホーム→おすすめフィード→「これを使う」でマクロ追加→ホームにタイル表示、を検証 |
-| ScreenshotTest | 5 | Roborazzi ゴールデン照合：ホーム（見本マクロ2件）／オンボーディング入口／ウィザード Step1／ウィザード Step3（電池条件チップ）／おすすめフィード先頭カード |
-| LargeFontScreenshotTest | 2 | 同上を fontScale 1.3 で：ホーム／ウィザード Step3 |
+| LogicTest | 36 | 純ロジック |
+| AutomationRegressionTest | 16 | Robolectric で Engine・受け口・保存の回帰（AI の前面待ち、壊れた1件の読み飛ばし等） |
+| SafeSettingsTest | 13 | 端末設定を変える動作の保存と復元（PR #26） |
+| ScreenFlowTest | 15 | 実物の KikkakeApp を描いた画面遷移 |
+| OnDeviceAiTest | 9 | 端末AI の状態遷移 |
+| ShortcutDraftTest | 7 | 自然文からの下書き |
+| ScreenshotTest | 6 | Roborazzi ゴールデン照合 |
+| StoreSafetyTest | 5 | 保存データの保全（読めない一覧を退避してから保存する）、通知リスナーの対象判定 |
+| LargeFontScreenshotTest | 2 | fontScale 1.3 のゴールデン照合 |
 
-ゴールデン画像は `app/src/test/screenshots/`（7枚）。記録したら必ず全枚目視確認する
+ゴールデン画像は `app/src/test/screenshots/`（9枚）。記録したら必ず全枚目視確認する
 （崩壊・見切れ・真っ白が無いこと）。最低カバー範囲＝起動直後の画面／オンボーディング入口／
 その版で作り替えた画面、を満たす。
+
+> 以下「この VM 固有の注意」と各版の結果は、2026-11 の別 VM（`~/workspace/tools` のミラー・ビルドロック・
+> JUnitCore 直叩き）時代の記録。現行の手順は上の「回し方」。
 
 ## なぜ Paparazzi ではなく Roborazzi か
 
@@ -44,7 +57,7 @@
 Roborazzi は Robolectric のネイティブグラフィクス上でそのまま撮れるため同居できる。
 方式は QRいっき読みの実績方式（captureRoboImage 直接呼び＋ゴールデン照合）に合わせた。
 
-## この VM 固有の注意
+## この VM 固有の注意（旧環境・2026-11 の記録）
 
 - **ComponentActivity の宣言**：Compose テストルールが使う `androidx.activity.ComponentActivity` は
   ライブラリのマニフェストに無く、Robolectric が起動できずに落ちる。`app/src/debug/AndroidManifest.xml`
@@ -143,3 +156,11 @@ Roborazzi は Robolectric のネイティブグラフィクス上でそのまま
 - 最適化の内訳：許可スナップショット化（フィード初回表示の問い合わせ
   約460回→9回）、MacroStore 解析キャッシュ、アプリ選択アイコンの
   LruCache 化。体感速度は実機のみで測れるため実機待ち行列へ。
+
+## 2026-12-10 手順の改訂（run-tests.sh を Gradle 直実行へ）
+
+- run-tests.sh を `~/workspace/tools`（旧VM用）依存から、`./gradlew :app:testDebugUnitTest` 直実行へ改めた。
+  JDK は `scripts/find-jdk.sh` で自動選択。
+- verify（このMac、temurin-17 を自動選択）：全96件合格（ゴールデン9枚と一致）。main（PR #26）へ rebase 後は全109件で再確認。
+- 照合が効いていることの確認：feed_first.png を別画像に差し替えて `./run-tests.sh verify --tests '*ScreenshotTest'` を
+  回すと feed_firstCards が失敗した（確認後に元へ戻した）。

@@ -1,4 +1,6 @@
 .local/
+# worktree から本体の .local/ を指すシンボリックリンクも対象外にする
+.local
 .gradle-home/
 .gradle/
 build/

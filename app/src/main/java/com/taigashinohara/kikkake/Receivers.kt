@@ -72,17 +72,34 @@ class KikkakeNotificationListener : android.service.notification.NotificationLis
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Long>?) = size > 40
     }
 
+    // onNotificationPosted は端末の全通知ごとにメインスレッドで呼ばれる。
+    // 保存内容の読み込みと判定はこの専用スレッドへ逃がし、届いた順に1件ずつ処理する
+    private val worker = java.util.concurrent.Executors.newSingleThreadExecutor()
+
     override fun onNotificationPosted(sbn: android.service.notification.StatusBarNotification) {
+        val pkg = sbn.packageName
+        if (pkg == packageName) return
         val now = System.currentTimeMillis()
-        synchronized(seen) {
-            val last = seen[sbn.key]
-            if (last != null && now - last < 60_000) return
-            seen[sbn.key] = now
+        runCatching {
+            worker.execute {
+                // 通知きっかけの自動化がこのアプリを対象にしていなければ、本文も読まずに抜ける
+                if (pkg !in notificationTriggerPackages(MacroStore(applicationContext).load())) return@execute
+                synchronized(seen) {
+                    val last = seen[sbn.key]
+                    if (last != null && now - last < 60_000) return@execute
+                    seen[sbn.key] = now
+                }
+                val extras = sbn.notification.extras
+                val title = extras.getCharSequence(android.app.Notification.EXTRA_TITLE)?.toString().orEmpty()
+                val text = notificationBody(extras)
+                Engine.onNotificationPosted(applicationContext, pkg, title, text)
+            }
         }
-        val extras = sbn.notification.extras
-        val title = extras.getCharSequence(android.app.Notification.EXTRA_TITLE)?.toString().orEmpty()
-        val text = notificationBody(extras)
-        Engine.onNotificationPosted(applicationContext, sbn.packageName, title, text)
+    }
+
+    override fun onDestroy() {
+        worker.shutdown()
+        super.onDestroy()
     }
 
     @Suppress("DEPRECATION")
@@ -95,6 +112,14 @@ class KikkakeNotificationListener : android.service.notification.NotificationLis
         return (listOf(plain, big) + messages).filter { it.isNotBlank() }.distinct().joinToString("\n")
     }
 }
+
+// 通知きっかけの自動化（有効なもの）が見張っているアプリのパッケージ名。Engine.onNotificationPosted と同じ解釈
+internal fun notificationTriggerPackages(macros: List<Macro>): Set<String> =
+    macros.asSequence()
+        .filter { it.enabled && it.trigger == TriggerType.NOTIFICATION_POSTED }
+        .map { it.triggerParam.substringBefore("|") }
+        .filter { it.isNotBlank() }
+        .toSet()
 
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
