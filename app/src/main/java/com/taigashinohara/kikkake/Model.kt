@@ -288,9 +288,19 @@ object Logic {
     fun wifiNameMatches(wanted: String, actual: String?): Boolean {
         val name = wanted.trim().trim('"')
         if (name.isEmpty()) return true
-        val now = actual?.trim()?.trim('"')?.takeIf { it.isNotEmpty() && it != "<unknown ssid>" } ?: return false
+        val now = cleanSsid(actual) ?: return false
         return name.equals(now, ignoreCase = true)
     }
+
+    // 端末が返すSSIDを名前に直す。許可が足りないと "<unknown ssid>" に伏せられるので、そのときは null
+    fun cleanSsid(raw: String?): String? {
+        val name = raw?.trim()?.removeSurrounding("\"")?.trim() ?: return null
+        if (name.isEmpty() || name.equals("<unknown ssid>", ignoreCase = true)) return null
+        return name
+    }
+
+    // 名前を指定した Wi-Fi きっかけ。SSID を読むので、位置情報の許可（裏では「常に許可」）が要る
+    fun needsWifiName(m: Macro): Boolean = m.trigger == TriggerType.WIFI_CONNECTED && m.triggerParam.isNotBlank()
 
     // USB か AC のビットが立っているときだけ、ケーブルを抜いたことにする。ワイヤレスだけでは動かさない
     fun cableUnplugged(pluggedBits: Int): Boolean = pluggedBits and (1 or 2) != 0
