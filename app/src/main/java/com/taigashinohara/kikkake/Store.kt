@@ -355,6 +355,8 @@ class StateStore(context: Context) {
     var aiApiKey: String
         get() = apiKey.read()
         set(v) = apiKey.write(v)
+    // 保存したキーの様子（未設定／設定済み＋末尾4桁／読めなくなった）。画面の表示用
+    fun aiApiKeyStatus(): ApiKeyStatus = apiKey.status()
     // 端末AIの状態キャッシュ（OnDeviceStatus の名前。空＝未確認）と、直近の失敗の詳細（診断用）
     var onDeviceAiStatus: String
         get() = prefs.getString("onDeviceAiStatus", "") ?: ""
@@ -362,6 +364,13 @@ class StateStore(context: Context) {
     var onDeviceAiError: String
         get() = prefs.getString("onDeviceAiError", "") ?: ""
         set(v) = prefs.edit().putString("onDeviceAiError", v.take(300)).apply()
+    // 状態を確かめた時刻と、その時の AICore の版（キャッシュの期限切れ・更新後の確かめ直しに使う）
+    var onDeviceAiCheckedAt: Long
+        get() = prefs.getLong("onDeviceAiCheckedAt", 0L)
+        set(v) = prefs.edit().putLong("onDeviceAiCheckedAt", v).apply()
+    var onDeviceAiStamp: String
+        get() = prefs.getString("onDeviceAiStamp", "") ?: ""
+        set(v) = prefs.edit().putString("onDeviceAiStamp", v).apply()
     // ホーム画面ウィジェットに表示する文字
     var widgetText: String
         get() = prefs.getString("widgetText", "") ?: ""
