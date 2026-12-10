@@ -32,6 +32,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -55,6 +56,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.platform.LocalContext
@@ -71,7 +73,16 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -137,12 +148,38 @@ fun solidBrush(color: Color) = Brush.verticalGradient(listOf(color.lerpWhite(0.0
 fun tintBrush(color: Color) = Brush.verticalGradient(listOf(color.lerpWhite(0.06f), color))
 
 // 押した瞬間に少し沈むフィードバック（状態の完全性・SG-8）。面より前に置いて全体を縮める
+// 支援機能（TalkBack）に「ボタン」と読ませるため、役割を既定で付ける。選ぶ行は selected を渡すと選択状態も伝わる
 @Composable
-fun Modifier.pressable(enabled: Boolean = true, onClick: () -> Unit): Modifier {
+fun Modifier.pressable(enabled: Boolean = true, role: Role? = Role.Button, selected: Boolean? = null, onClick: () -> Unit): Modifier {
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     return this.scale(if (pressed && enabled) 0.98f else 1f)
-        .clickable(interactionSource = interaction, indication = null, enabled = enabled, onClick = onClick)
+        .then(if (selected != null) Modifier.semantics { this.selected = selected } else Modifier)
+        .clickable(interactionSource = interaction, indication = null, enabled = enabled, role = role, onClick = onClick)
+}
+
+// 「試す」の実行をアプリ寿命のスコープで受け持つ（画面の回転や画面遷移で中断しない）。
+// 同じ自動化の二重実行を防ぐため、実行中の id を状態として公開し、ボタンはそれを見て押せなくする。
+// 結果の文は画面がいなくても取りこぼさないよう、バッファ付きの通り道に置き、画面が戻ったら受け取って出す
+object TestRuns {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val _running = MutableStateFlow<Set<Long>>(emptySet())
+    val running: StateFlow<Set<Long>> = _running
+    private val _results = Channel<String>(Channel.BUFFERED)
+    val results: Flow<String> = _results.receiveAsFlow()
+
+    // 実行を始めたら true。同じ id が実行中なら何もせず false
+    fun start(id: Long, block: suspend () -> String): Boolean {
+        var accepted = false
+        _running.update { now -> if (id in now) { accepted = false; now } else { accepted = true; now + id } }
+        if (!accepted) return false
+        scope.launch {
+            val message = try { block() } catch (e: CancellationException) { throw e } catch (e: Exception) { "試せませんでした" }
+            finally { _running.update { it - id } }
+            _results.trySend(message)
+        }
+        return true
+    }
 }
 
 // 押せる範囲を高さ48dp以上にする（見た目の部品は中央に置いたまま。指で外しにくくする）
@@ -449,6 +486,7 @@ fun KikkakeApp() {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun KikkakeScreens(snackbarHost: SnackbarHostState) {
     val context = LocalContext.current
@@ -491,6 +529,14 @@ private fun KikkakeScreens(snackbarHost: SnackbarHostState) {
     var pickerTarget by rememberSaveable { mutableStateOf("") }
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
+    // フィードの位置と「仕組みを見る」の開閉は画面より上で持つ。マイセットやブックマークから戻っても元の場所に戻る
+    // （どちらも保存可能な状態なので、回転やプロセスの作り直しでも残る）
+    val feedListState = rememberLazyListState()
+    var feedExpanded by rememberSaveable(stateSaver = listSaver<Set<String>, String>(save = { it.toList() }, restore = { it.toSet() })) { mutableStateOf(emptySet<String>()) }
+    val toggleExpanded: (String) -> Unit = { name -> feedExpanded = if (name in feedExpanded) feedExpanded - name else feedExpanded + name }
+    // 「試す」の実行状態と結果はアプリ寿命の TestRuns が持つ。ここは見るだけ
+    val testsRunning by TestRuns.running.collectAsState()
+    LaunchedEffect(Unit) { TestRuns.results.collect { snackbarHost.showSnackbar(it) } }
 
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
@@ -526,6 +572,8 @@ private fun KikkakeScreens(snackbarHost: SnackbarHostState) {
     var confirmEnable by remember { mutableStateOf<Macro?>(null) }
     var confirmTest by remember { mutableStateOf<Macro?>(null) }
     var confirmTemplate by remember { mutableStateOf<Macro?>(null) }
+    // 確認ダイアログを挟んでも、追加後の案内文（「オフで追加したよ…」など）を失わないよう一緒に持つ
+    var confirmTemplateMessage by remember { mutableStateOf("") }
     var confirmWizard by remember { mutableStateOf<Macro?>(null) }
     var showAiSettings by remember { mutableStateOf(false) }
     var aiKeySet by remember { mutableStateOf(false) }
@@ -555,11 +603,10 @@ private fun KikkakeScreens(snackbarHost: SnackbarHostState) {
     }
 
     fun runTest(m: Macro) {
-        // 声で知らせる等の完了待ちがあるため、テストはバックグラウンドで実行する
-        scope.launch {
-            val result = withContext(Dispatchers.IO) { Engine.executeTest(context, m) }
-            snackbarHost.showSnackbar(result.message)
-        }
+        // 声で知らせる等の完了待ちがあるため、テストはアプリ寿命のスコープで実行する（回転・画面遷移で止めない）。
+        // 実行中の二度押しは TestRuns が受け付けない
+        val appContext = context.applicationContext
+        TestRuns.start(m.id) { withContext(Dispatchers.IO) { Engine.executeTest(appContext, m).message } }
     }
 
     // 削除は編集画面（ウィザード）の中から行う。消しても「元に戻す」で取り消せる（v2.13.0でタイルから移設）
@@ -700,7 +747,7 @@ private fun KikkakeScreens(snackbarHost: SnackbarHostState) {
         }
         confirmTest != null -> ActionConfirmation(confirmTest, "この動作を試しますか？", "試す", ::runTest)
         confirmTemplate != null -> ActionConfirmation(confirmTemplate, "この自動化を追加しますか？", "追加する") { macro ->
-            addMacro(macro, "追加したよ！「${macro.name}」")
+            addMacro(macro, confirmTemplateMessage.ifBlank { "追加したよ！「${macro.name}」" })
             screen = "home"
         }
         else -> ActionConfirmation(null, "", "", {})
@@ -745,6 +792,7 @@ private fun KikkakeScreens(snackbarHost: SnackbarHostState) {
                 else -> if (needsPlace) "オフで追加したよ。編集で場所を決めてからオンにしてね" else "追加したよ！「${t.macroName}」"
             }
             if (m.actions.any { it.type.needsActivationConfirmation }) {
+                confirmTemplateMessage = message
                 confirmTemplate = m
             } else {
                 addMacro(m, message)
@@ -784,7 +832,8 @@ private fun KikkakeScreens(snackbarHost: SnackbarHostState) {
             bookmarks = bookmarks,
             onUse = useTemplate,
             onToggleBookmark = toggleBookmark,
-            onBack = { screen = bookmarksReturn }, refreshKey = resumeTick, monitoringRunning = monitoringRunning
+            onBack = { screen = bookmarksReturn }, refreshKey = resumeTick, monitoringRunning = monitoringRunning,
+            expandedNames = feedExpanded, onToggleExpanded = toggleExpanded
         )
         return
     }
@@ -819,7 +868,8 @@ private fun KikkakeScreens(snackbarHost: SnackbarHostState) {
             onToggleBookmark = toggleBookmark,
             onOpenBookmarks = { bookmarksReturn = "feed"; screen = "bookmarks" },
             dayFeedEnabled = dayFeedEnabled,
-            refreshKey = resumeTick, monitoringRunning = monitoringRunning
+            refreshKey = resumeTick, monitoringRunning = monitoringRunning,
+            listState = feedListState, expandedNames = feedExpanded, onToggleExpanded = toggleExpanded
         )
         return
     }
@@ -838,21 +888,25 @@ private fun KikkakeScreens(snackbarHost: SnackbarHostState) {
         LazyColumn(state = listState, contentPadding = PaddingValues(bottom = 96.dp), modifier = Modifier.fillMaxSize().padding(pad).padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             item {
                 Spacer(Modifier.height(12.dp))
-                Text("← フィード", color = Palette.Sky, fontWeight = FontWeight.Bold, fontSize = 15.sp, modifier = Modifier.clickable { screen = "feed" }.tapTarget())
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("マイセット", fontSize = 28.sp, fontWeight = FontWeight.Bold, color = Palette.Ink)
+                Text("← フィード", color = Palette.Sky, fontWeight = FontWeight.Bold, fontSize = 15.sp, modifier = Modifier.clickable(role = Role.Button) { screen = "feed" }.tapTarget())
+                // 大きい文字では右側のボタンが入りきらないため、折り返せる並びにする（入らなければ次の行へ回る）
+                // 見出しに weight を付けると、入りきらないときに見出しの方が縦に潰れる。重み付きの空白を挟み、ボタンの方を次の行へ回す
+                FlowRow(Modifier.fillMaxWidth()) {
+                    Text("マイセット", fontSize = 28.sp, fontWeight = FontWeight.Bold, color = Palette.Ink, modifier = Modifier.align(Alignment.CenterVertically))
                     Spacer(Modifier.weight(1f))
-                    // 設定関連はカスタマイズ画面へ集約（v2.12.0）
-                    TapTarget(onClick = { screen = "customize" }) {
-Box(Modifier.clip(RoundedCornerShape(999.dp)).background(tintBrush(Palette.SkyBg)).padding(horizontal = 14.dp, vertical = 9.dp)) {
-                        Text("カスタマイズ", color = Palette.Sky, fontWeight = FontWeight.Bold, fontSize = 14.sp, maxLines = 1, softWrap = false)
+                    Row(Modifier.align(Alignment.CenterVertically), verticalAlignment = Alignment.CenterVertically) {
+                        // 設定関連はカスタマイズ画面へ集約（v2.12.0）
+                        TapTarget(onClick = { screen = "customize" }) {
+                            Box(Modifier.clip(RoundedCornerShape(999.dp)).background(tintBrush(Palette.SkyBg)).padding(horizontal = 14.dp, vertical = 9.dp)) {
+                                Text("カスタマイズ", color = Palette.Sky, fontWeight = FontWeight.Bold, fontSize = 14.sp, maxLines = 1)
+                            }
+                        }
+                        Spacer(Modifier.width(4.dp))
+                        Text("使い方", color = Palette.Sky, fontWeight = FontWeight.Bold, fontSize = 15.sp, modifier = Modifier.clickable(role = Role.Button) { screen = "help" }.tapTarget().padding(horizontal = 8.dp))
                     }
-}
-                    Spacer(Modifier.width(4.dp))
-                    Text("使い方", color = Palette.Sky, fontWeight = FontWeight.Bold, fontSize = 15.sp, modifier = Modifier.clickable { screen = "help" }.tapTarget().padding(horizontal = 8.dp))
                 }
                 // ブックマークはマイセットからも行けるように（v2.12.0）。印はカードと同じしおり
-                Row(Modifier.clickable { bookmarksReturn = "home"; screen = "bookmarks" }.heightIn(min = 48.dp).padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.clickable(role = Role.Button) { bookmarksReturn = "home"; screen = "bookmarks" }.heightIn(min = 48.dp).padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                     BookmarkMark(bookmarks.isNotEmpty())
                     Spacer(Modifier.width(6.dp))
                     Text("ブックマーク" + if (bookmarks.isNotEmpty()) "（${bookmarks.size}）" else "", color = Palette.Sky, fontWeight = FontWeight.Bold, fontSize = 14.sp)
@@ -878,6 +932,7 @@ Box(Modifier.clip(RoundedCornerShape(999.dp)).background(tintBrush(Palette.SkyBg
                             MacroTile(
                                 macro = m, highlighted = m.id == highlightId,
                                 justAdded = m.id == tryNowId,
+                                testing = m.id in testsRunning,
                                 onTryNow = { tryNowId = -1L; testWithConfirmation(m) },
                                 onToggle = {
                                     val configuration = configurationError(m.trigger, m.triggerParam, m.actions)
@@ -1076,7 +1131,7 @@ fun TrialCard(onPick: (String) -> Unit, onSkip: () -> Unit) {
                     Text(label, fontWeight = FontWeight.Bold, fontSize = 15.sp, color = Palette.Ink)
                 }
             }
-            Text("あとで", color = Palette.InkSoft, fontWeight = FontWeight.Bold, fontSize = 14.sp, modifier = Modifier.clickable { onSkip() }.tapTarget().padding(horizontal = 4.dp))
+            Text("あとで", color = Palette.InkSoft, fontWeight = FontWeight.Bold, fontSize = 14.sp, modifier = Modifier.clickable(role = Role.Button) { onSkip() }.tapTarget().padding(horizontal = 4.dp))
         }
     }
 }
@@ -1089,7 +1144,8 @@ data class DayFeedUi(val stripText: String, val recommended: List<Template>)
 fun rememberDayFeed(enabled: Boolean, macros: List<Macro>, refreshKey: Int): DayFeedUi? {
     val context = LocalContext.current
     val addedNames = macros.map { it.name }.toSet()
-    var state by remember(enabled, refreshKey, addedNames) { mutableStateOf<DayFeedUi?>(null) }
+    // 復帰（refreshKey）や追加のたびに空へ戻すと、おすすめが一瞬消えて一覧が跳ねる。前の値を残したまま、新しい結果で置き換える
+    var state by remember { mutableStateOf<DayFeedUi?>(null) }
     LaunchedEffect(context, enabled, refreshKey, addedNames) {
         if (!enabled) return@LaunchedEffect
         while (true) {
@@ -1109,7 +1165,15 @@ fun rememberDayFeed(enabled: Boolean, macros: List<Macro>, refreshKey: Int): Day
             delay((nextRefresh - System.currentTimeMillis()).coerceAtLeast(1_000))
         }
     }
-    return state
+    if (!enabled) return null
+    // 結果が届くまでの間も、追加済みになったものはおすすめから外して見せる（「これを使う」を二度出さない）
+    val current = state ?: return null
+    val shown = current.recommended.filter { it.macroName !in addedNames }
+    return when {
+        shown.isEmpty() -> null
+        shown.size == current.recommended.size -> current
+        else -> current.copy(recommended = shown)
+    }
 }
 
 // フィード先頭の「今日」ストリップ。なぜ上が変わったかを、事実だけで静かに書く（v2.14.0）
@@ -1124,48 +1188,61 @@ fun TodayStrip(text: String) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun FeedScreen(macros: List<Macro>, onUse: (Template) -> Unit, onOpenMySet: () -> Unit, showTrial: Boolean = false, onTrialPick: (String) -> Unit = {}, onTrialSkip: () -> Unit = {}, bookmarks: Set<String> = emptySet(), onToggleBookmark: (Template) -> Unit = {}, onOpenBookmarks: () -> Unit = {}, dayFeedEnabled: Boolean = false, refreshKey: Int = 0, monitoringRunning: Boolean = false) {
+fun FeedScreen(macros: List<Macro>, onUse: (Template) -> Unit, onOpenMySet: () -> Unit, showTrial: Boolean = false, onTrialPick: (String) -> Unit = {}, onTrialSkip: () -> Unit = {}, bookmarks: Set<String> = emptySet(), onToggleBookmark: (Template) -> Unit = {}, onOpenBookmarks: () -> Unit = {}, dayFeedEnabled: Boolean = false, refreshKey: Int = 0, monitoringRunning: Boolean = false,
+               listState: LazyListState = rememberLazyListState(), expandedNames: Set<String>? = null, onToggleExpanded: (String) -> Unit = {}) {
     val permNeeds = rememberPermNeeds(refreshKey, monitoringRunning)
+    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val dayFeed = rememberDayFeed(dayFeedEnabled, macros, refreshKey)
     val recNames = dayFeed?.recommended?.map { it.macroName }?.toSet() ?: emptySet()
+    // 項目のキーは「見ていたカード」に位置を固定する。先頭を見ているときに上へおすすめが差し込まれると、
+    // 固定のせいで新しいストリップが画面の上に隠れてしまうため、そのときだけ先頭に合わせ直す（途中を見ているときは動かさない）
+    val topKeys = dayFeed?.recommended?.map { it.macroName }
+    val lastTopKeys = remember { arrayOf(topKeys) }
+    if (lastTopKeys[0] != topKeys) {
+        if (listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0) listState.requestScrollToItem(0)
+        lastTopKeys[0] = topKeys
+    }
     Box(Modifier.fillMaxSize().statusBarsPadding()) {
         Column(Modifier.fillMaxSize()) {
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp)) {
-                Column(Modifier.weight(1f)) {
-                    Text("きっかけ", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = Palette.Ink)
-                }
+            // 大きい文字（2.0倍）で見出しとピルが1行に入らないときは、ピルを次の行へ回す（見出しを縦に潰さない）
+            FlowRow(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp)) {
+                Text("きっかけ", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = Palette.Ink, modifier = Modifier.align(Alignment.CenterVertically))
+                Spacer(Modifier.weight(1f))
                 // ブックマークはピル型ボタンにして、大きい文字設定でも折り返さない（v2.10.0）
-                TapTarget(onClick = { onOpenBookmarks() }) {
+                TapTarget(onClick = { onOpenBookmarks() }, modifier = Modifier.align(Alignment.CenterVertically)) {
 Box(Modifier.clip(RoundedCornerShape(999.dp)).background(tintBrush(Palette.SkyBg)).padding(horizontal = 12.dp, vertical = 8.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         BookmarkMark(bookmarks.isNotEmpty())
                         Spacer(Modifier.width(6.dp))
-                        Text("ブックマーク" + if (bookmarks.isNotEmpty()) "（${bookmarks.size}）" else "", color = Palette.Sky, fontWeight = FontWeight.Bold, fontSize = 13.sp, maxLines = 1, softWrap = false)
+                        Text("ブックマーク" + if (bookmarks.isNotEmpty()) "（${bookmarks.size}）" else "", color = Palette.Sky, fontWeight = FontWeight.Bold, fontSize = 13.sp, maxLines = 1)
                     }
                 }
 }
             }
-            LazyColumn(contentPadding = PaddingValues(bottom = 110.dp), modifier = Modifier.fillMaxSize().padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            // 下端はフロートボタンの高さ＋ナビゲーションバーの分あける（3ボタンナビでも最後のカードが隠れない）
+            LazyColumn(state = listState, contentPadding = PaddingValues(bottom = 110.dp + navBottom), modifier = Modifier.fillMaxSize().padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 if (showTrial) {
-                    item { TrialCard(onPick = onTrialPick, onSkip = onTrialSkip) }
+                    item(key = "trial") { TrialCard(onPick = onTrialPick, onSkip = onTrialSkip) }
                 }
                 if (showTrial) {
-                    item {
+                    item(key = "trialHint") {
                         Text("気に入ったら「これを使う」で、自分の自動化になります。", color = Palette.InkSoft, fontSize = 14.sp, lineHeight = 22.sp)
                     }
                 }
                 // 「今日のおすすめ」：ストリップ＋おすすめカードを先頭へ（おすすめは通常の一覧からは抜いて二重に出さない、v2.14.0）
                 if (dayFeed != null) {
-                    item { TodayStrip(dayFeed.stripText) }
-                    itemsIndexed(dayFeed.recommended) { _, t -> FeedCard(t, Templates.indexOf(t), added = false, onUse = { onUse(t) }, bookmarked = t.macroName in bookmarks, onToggleBookmark = { onToggleBookmark(t) }, missingKeys = permNeeds[t.macroName] ?: emptySet(), recommended = true, modifier = Modifier.animateItem()) }
+                    item(key = "todayStrip") { TodayStrip(dayFeed.stripText) }
+                    // 項目にキーを付ける：先頭におすすめが出入りしても、見ていたカードの位置を保つ
+                    itemsIndexed(dayFeed.recommended, key = { _, t -> "rec:" + t.macroName }) { _, t -> FeedCard(t, Templates.indexOf(t), added = false, expanded = expandedNames?.contains(t.macroName), onToggleExpanded = { onToggleExpanded(t.macroName) }, onUse = { onUse(t) }, bookmarked = t.macroName in bookmarks, onToggleBookmark = { onToggleBookmark(t) }, missingKeys = permNeeds[t.macroName] ?: emptySet(), recommended = true, modifier = Modifier.animateItem()) }
                 }
-                itemsIndexed(Templates.filter { it.macroName !in recNames }) { _, t -> FeedCard(t, Templates.indexOf(t), added = macros.any { it.name == t.macroName }, onUse = { onUse(t) }, bookmarked = t.macroName in bookmarks, onToggleBookmark = { onToggleBookmark(t) }, missingKeys = permNeeds[t.macroName] ?: emptySet(), modifier = Modifier.animateItem()) }
+                itemsIndexed(Templates.filter { it.macroName !in recNames }, key = { _, t -> t.macroName }) { _, t -> FeedCard(t, Templates.indexOf(t), added = macros.any { it.name == t.macroName }, expanded = expandedNames?.contains(t.macroName), onToggleExpanded = { onToggleExpanded(t.macroName) }, onUse = { onUse(t) }, bookmarked = t.macroName in bookmarks, onToggleBookmark = { onToggleBookmark(t) }, missingKeys = permNeeds[t.macroName] ?: emptySet(), modifier = Modifier.animateItem()) }
             }
         }
         // マイセットへのフロートボタン（画面下部に常時表示）
         Box(
-            Modifier.align(Alignment.BottomCenter).padding(bottom = 22.dp).shadow(10.dp, RoundedCornerShape(999.dp)).clip(RoundedCornerShape(999.dp)).background(solidBrush(Palette.Pink)).pressable { onOpenMySet() }.padding(horizontal = 26.dp, vertical = 14.dp)
+            Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 22.dp).shadow(10.dp, RoundedCornerShape(999.dp)).clip(RoundedCornerShape(999.dp)).background(solidBrush(Palette.Pink)).pressable { onOpenMySet() }.padding(horizontal = 26.dp, vertical = 14.dp)
         ) {
             Text("マイセット（${macros.size}件）", color = Palette.OnSolid, fontWeight = FontWeight.Bold, fontSize = 16.sp)
         }
@@ -1174,12 +1251,13 @@ Box(Modifier.clip(RoundedCornerShape(999.dp)).background(tintBrush(Palette.SkyBg
 
 // ブックマークしたテンプレを見返す画面（v2.8.0）。カードはフィードと共通
 @Composable
-fun BookmarksScreen(macros: List<Macro>, bookmarks: Set<String>, onUse: (Template) -> Unit, onToggleBookmark: (Template) -> Unit, onBack: () -> Unit, refreshKey: Int = 0, monitoringRunning: Boolean = false) {
+fun BookmarksScreen(macros: List<Macro>, bookmarks: Set<String>, onUse: (Template) -> Unit, onToggleBookmark: (Template) -> Unit, onBack: () -> Unit, refreshKey: Int = 0, monitoringRunning: Boolean = false,
+                    expandedNames: Set<String>? = null, onToggleExpanded: (String) -> Unit = {}) {
     BackHandler { onBack() }
     Box(Modifier.fillMaxSize().statusBarsPadding()) {
         Column(Modifier.fillMaxSize()) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp)) {
-                Text("← もどる", color = Palette.Sky, fontWeight = FontWeight.Bold, fontSize = 15.sp, modifier = Modifier.clickable { onBack() }.tapTarget())
+                Text("← もどる", color = Palette.Sky, fontWeight = FontWeight.Bold, fontSize = 15.sp, modifier = Modifier.clickable(role = Role.Button) { onBack() }.tapTarget())
             }
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
                 Text("ブックマーク", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = Palette.Ink)
@@ -1193,8 +1271,9 @@ fun BookmarksScreen(macros: List<Macro>, bookmarks: Set<String>, onUse: (Templat
                 Text("まだブックマークがないよ。\n気になるカードの右上にある、しおりのマークを押すと、ここに貯まります。", color = Palette.InkSoft, fontSize = 15.sp, lineHeight = 24.sp, modifier = Modifier.padding(horizontal = 20.dp, vertical = 18.dp))
             } else {
                 val permNeeds = rememberPermNeeds(refreshKey, monitoringRunning)
-                LazyColumn(contentPadding = PaddingValues(bottom = 40.dp, top = 14.dp), modifier = Modifier.fillMaxSize().padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                    itemsIndexed(saved) { _, iv -> FeedCard(iv.value, iv.index, added = macros.any { it.name == iv.value.macroName }, onUse = { onUse(iv.value) }, bookmarked = true, onToggleBookmark = { onToggleBookmark(iv.value) }, missingKeys = permNeeds[iv.value.macroName] ?: emptySet()) }
+                val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+                LazyColumn(contentPadding = PaddingValues(bottom = 40.dp + navBottom, top = 14.dp), modifier = Modifier.fillMaxSize().padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                    itemsIndexed(saved, key = { _, iv -> iv.value.macroName }) { _, iv -> FeedCard(iv.value, iv.index, added = macros.any { it.name == iv.value.macroName }, expanded = expandedNames?.contains(iv.value.macroName), onToggleExpanded = { onToggleExpanded(iv.value.macroName) }, onUse = { onUse(iv.value) }, bookmarked = true, onToggleBookmark = { onToggleBookmark(iv.value) }, missingKeys = permNeeds[iv.value.macroName] ?: emptySet()) }
                 }
             }
         }
@@ -1253,9 +1332,12 @@ fun BookmarkMark(active: Boolean) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun FeedCard(t: Template, index: Int, added: Boolean, onUse: () -> Unit, modifier: Modifier = Modifier, bookmarked: Boolean = false, onToggleBookmark: () -> Unit = {}, missingKeys: Set<String> = emptySet(), recommended: Boolean = false) {
+fun FeedCard(t: Template, index: Int, added: Boolean, onUse: () -> Unit, modifier: Modifier = Modifier, bookmarked: Boolean = false, onToggleBookmark: () -> Unit = {}, missingKeys: Set<String> = emptySet(), recommended: Boolean = false, expanded: Boolean? = null, onToggleExpanded: () -> Unit = {}) {
     // 仕組み（フローのチップ列・遅延の注意書き）は畳んでおき、タップで開く（v2.8.0・本人の「文字が多い」指摘）
-    var expanded by remember { mutableStateOf(false) }
+    // 開閉は呼び出し側（フィード）で持てる。持たない呼び出し（単体の撮影など）ではカードの中で持つ
+    var localExpanded by remember { mutableStateOf(false) }
+    val isExpanded = expanded ?: localExpanded
+    val toggle = { if (expanded != null) onToggleExpanded() else localExpanded = !localExpanded }
     Box(modifier.fillMaxWidth().glass(20, Palette.GlassCard)) {
         Column {
             // 上端の帯は全カード共通でピンク→オレンジ（きっかけ→やること、という中身の流れを色で表す。v2.12.0で色巡回を廃止）
@@ -1265,11 +1347,11 @@ fun FeedCard(t: Template, index: Int, added: Boolean, onUse: () -> Unit, modifie
             Row(verticalAlignment = Alignment.CenterVertically) {
                 val (sceneIcon, sceneLabel) = Logic.sceneOf(t)
                 Box(Modifier.clip(RoundedCornerShape(999.dp)).background(tintBrush(Palette.Line)).padding(horizontal = 10.dp, vertical = 5.dp)) {
-                    Text("$sceneIcon $sceneLabel", color = Palette.InkSoft, fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1, softWrap = false)
+                    Text("$sceneIcon $sceneLabel", color = Palette.InkSoft, fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1)
                 }
                 Spacer(Modifier.weight(1f))
                 // あとで見返すためのブックマーク（v2.8.0）。v2.13.3で絵文字から描画マークへ（状態が読める形に）
-                TapTarget(onClick = { onToggleBookmark() }, pressStyle = true, modifier = Modifier.semantics { contentDescription = "ブックマーク" }) {
+                TapTarget(onClick = { onToggleBookmark() }, pressStyle = true, modifier = Modifier.semantics { contentDescription = "ブックマーク"; stateDescription = if (bookmarked) "保存済み" else "未保存"; selected = bookmarked }) {
 Box(Modifier.clip(RoundedCornerShape(999.dp)).background(tintBrush(if (bookmarked) Palette.PinkBg else Palette.Line)).padding(horizontal = 12.dp, vertical = 8.dp), contentAlignment = Alignment.Center) {
                     BookmarkMark(bookmarked)
                 }
@@ -1279,12 +1361,12 @@ Box(Modifier.clip(RoundedCornerShape(999.dp)).background(tintBrush(if (bookmarke
             Text(t.benefit.ifBlank { t.title }, color = Palette.Ink, fontWeight = FontWeight.Bold, fontSize = 17.sp, lineHeight = 24.sp, style = TextStyle(lineBreak = LineBreak(LineBreak.Strategy.HighQuality, LineBreak.Strictness.Normal, LineBreak.WordBreak.Phrase)))
             if (t.benefit.isNotBlank()) Text(t.title, color = Palette.InkSoft, fontWeight = FontWeight.Bold, fontSize = 13.sp)
             // 「仕組みを見る」はリンク文字ではなく、行ごと押せる開閉の行として出す（v2.13.3）
-            Row(Modifier.fillMaxWidth().clickable { expanded = !expanded }.heightIn(min = 48.dp).padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(if (expanded) "仕組みを閉じる" else "仕組みを見る", color = Palette.InkSoft, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+            Row(Modifier.fillMaxWidth().clickable(role = Role.Button) { toggle() }.heightIn(min = 48.dp).padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(if (isExpanded) "仕組みを閉じる" else "仕組みを見る", color = Palette.InkSoft, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                 Spacer(Modifier.width(5.dp))
-                Text(if (expanded) "▴" else "▾", color = Palette.InkSoft, fontSize = 12.sp)
+                Text(if (isExpanded) "▴" else "▾", color = Palette.InkSoft, fontSize = 12.sp)
             }
-            if (expanded) {
+            if (isExpanded) {
                 // 紹介文は「仕組み」の側へ移した（v2.15.0）。畳んだ状態の主役は結果の一文だけにする
                 if (t.note.isNotBlank()) Text(t.note, color = Palette.InkSoft, fontSize = 14.sp, lineHeight = 22.sp, style = TextStyle(lineBreak = LineBreak(LineBreak.Strategy.HighQuality, LineBreak.Strictness.Normal, LineBreak.WordBreak.Phrase)))
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1307,7 +1389,8 @@ Box(Modifier.clip(RoundedCornerShape(999.dp)).background(tintBrush(if (bookmarke
                     Box(Modifier.size(7.dp).clip(RoundedCornerShape(999.dp)).background(if (missingKeys.isNotEmpty()) Palette.Sky else Palette.Pink))
                     Text(
                         if (missingKeys.isEmpty()) "すぐ試せる" else "設定が要る：" + missingKeys.take(2).joinToString("・") { permKeyLabel(it) } + if (missingKeys.size > 2) " ほか" else "",
-                        color = Palette.InkSoft, fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
+                        // 大きい文字でも何の設定かが読めるよう、2行まで折り返す
+                        color = Palette.InkSoft, fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis
                     )
                 }
             }
@@ -1587,7 +1670,7 @@ fun PermRow(title: String, desc: String, howto: String = "", compact: Boolean = 
 }
 
 @Composable
-fun TileAction(text: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
+fun TileAction(text: String, modifier: Modifier = Modifier, enabled: Boolean = true, description: String? = null, onClick: () -> Unit) {
     // v2.13.2：押せるものは「面」で示す。中立色のピルにして、状態表示の文字（オン／オフ）と見分けがつくようにする。ピンクはスイッチと主ボタンだけに絞る
     // v2.13.4：自動縮小（onTextLayout＋remember のサイズ状態）を廃止。v2.13.2 の実機で「一部のタイルだけボタンの文字が出ない」不具合があり、
     // ゴールデン撮影でも同じ症状が出ていた（撮影側の癖ではなく実バグだった）。ラベルは2文字で、固定 13sp ならどの幅でも収まる。測って縮める仕組み自体を捨てる
@@ -1595,9 +1678,12 @@ fun TileAction(text: String, modifier: Modifier = Modifier, onClick: () -> Unit)
     // （同じ画面の「許可する」ボタンは撮影でも実機でも安定して描画される実績がある）。見た目は中立色のピルのまま
     Button(
         onClick = onClick,
-        modifier = modifier,
+        // 「試す」「編集」だけでは、どの自動化のボタンか読み上げで分からないため、説明を付ける
+        modifier = modifier.then(if (description != null) Modifier.semantics { contentDescription = description } else Modifier),
+        enabled = enabled,
         shape = RoundedCornerShape(999.dp),
-        colors = ButtonDefaults.buttonColors(containerColor = Palette.Ink.copy(alpha = 0.07f), contentColor = Palette.Ink),
+        colors = ButtonDefaults.buttonColors(containerColor = Palette.Ink.copy(alpha = 0.07f), contentColor = Palette.Ink,
+            disabledContainerColor = Palette.Ink.copy(alpha = 0.04f), disabledContentColor = Palette.InkSoft),
         elevation = null,
         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
     ) {
@@ -1610,13 +1696,14 @@ fun TileAction(text: String, modifier: Modifier = Modifier, onClick: () -> Unit)
 @Composable
 fun TileChip(text: String, bg: Color, fg: Color) {
     Box(Modifier.widthIn(max = 140.dp).clip(RoundedCornerShape(999.dp)).background(tintBrush(bg)).padding(horizontal = 9.dp, vertical = 4.dp)) {
-        Text(text, color = fg, fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+        // 大きい文字では1行に入らないため、チップの中で2行まで折り返す（それでも入らなければ … で省略）
+        Text(text, color = fg, fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
     }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun MacroTile(macro: Macro, highlighted: Boolean, onToggle: () -> Unit, onTest: () -> Unit, onEdit: () -> Unit, justAdded: Boolean = false, onTryNow: () -> Unit = {}) {
+fun MacroTile(macro: Macro, highlighted: Boolean, onToggle: () -> Unit, onTest: () -> Unit, onEdit: () -> Unit, justAdded: Boolean = false, onTryNow: () -> Unit = {}, testing: Boolean = false) {
     // 案A「グラス進化」（2026-11-22 本人採用）：自動化を2列タイルで見せる。世界観は Simple Glass のまま
     Box(Modifier.fillMaxSize().glass(24, if (highlighted) Palette.PinkBg else Palette.GlassCard).padding(14.dp)) {
         // v2.13.4：操作群を下に寄せるのに weight の Spacer を使うのをやめた。グリッドのタイル内では、この重み付き余白があると
@@ -1646,16 +1733,17 @@ fun MacroTile(macro: Macro, highlighted: Boolean, onToggle: () -> Unit, onTest: 
                     // 状態の文字は小さく静かに（表示であってボタンではない、v2.13.2）。色も中立にして、ピンクはスイッチに譲る
                     Text(if (macro.enabled) "オン" else "オフ", color = Palette.InkSoft, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     Spacer(Modifier.weight(1f))
-                    Switch(checked = macro.enabled, onCheckedChange = { onToggle() }, colors = SwitchDefaults.colors(checkedTrackColor = Palette.Pink, checkedThumbColor = Color.White, uncheckedThumbColor = Color.White, uncheckedTrackColor = Palette.GlassCard, uncheckedBorderColor = Palette.Line))
+                    Switch(checked = macro.enabled, onCheckedChange = { onToggle() }, modifier = Modifier.semantics { contentDescription = macro.name }, colors = SwitchDefaults.colors(checkedTrackColor = Palette.Pink, checkedThumbColor = Color.White, uncheckedThumbColor = Color.White, uncheckedTrackColor = Palette.GlassCard, uncheckedBorderColor = Palette.Line))
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TileAction("試す", Modifier.weight(1f)) { onTest() }
-                    TileAction("編集", Modifier.weight(1f)) { onEdit() }
+                    // 実行中は押せなくする（二度押しで二重に動かさない）。読み上げでは「実行中」と伝える
+                    TileAction("試す", Modifier.weight(1f), enabled = !testing, description = if (testing) "「${macro.name}」を実行中" else "「${macro.name}」を試す") { onTest() }
+                    TileAction("編集", Modifier.weight(1f), description = "「${macro.name}」を編集") { onEdit() }
                 }
                 if (justAdded) {
                     // 追加直後だけ、その場で体感できる主ボタンを出す（C-4）
-                    Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(999.dp)).background(solidBrush(Palette.Pink)).pressable { onTryNow() }.padding(vertical = 11.dp), contentAlignment = Alignment.Center) {
-                        Text("▶ 今すぐ試す", color = Palette.OnSolid, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(999.dp)).background(if (testing) tintBrush(Palette.Line) else solidBrush(Palette.Pink)).pressable(enabled = !testing) { onTryNow() }.padding(vertical = 11.dp), contentAlignment = Alignment.Center) {
+                        Text(if (testing) "試しています…" else "▶ 今すぐ試す", color = if (testing) Palette.InkSoft else Palette.OnSolid, fontWeight = FontWeight.Bold, fontSize = 15.sp)
                     }
                 }
             }

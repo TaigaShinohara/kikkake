@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Palette（MainActivity.kt）のライト値と同じ。ダークは values-night/colors.xml -->
+    <color name="kikkake_paper">#FFFBF7</color>
+    <color name="widget_surface">#FFF3F8</color>
+    <color name="widget_stroke">#F3C6DA</color>
+    <color name="widget_title">#C2185B</color>
+    <color name="widget_text">#26221F</color>
+</resources>
