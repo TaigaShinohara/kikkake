@@ -197,7 +197,7 @@ class DeviceMonitorService : Service() {
         val stop = PendingIntent.getService(this, 0, Intent(this, DeviceMonitorService::class.java).setAction(STOP), PendingIntent.FLAG_IMMUTABLE)
         val needsLocation = MacroStore(this).load().any { it.enabled && (it.trigger == TriggerType.LOCATION || Logic.needsWifiName(it)) }
         fun notification(blind: Boolean) = NotificationCompat.Builder(this, CHANNEL)
-            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setSmallIcon(R.drawable.ic_stat_kikkake)
             .setContentTitle(if (blind) "位置情報は見ていません" else "きっかけが端末の変化を監視しています")
             .setContentText(if (blind) "場所やWi-Fi名の自動化には「常に許可」が必要です" else null)
             .setContentIntent(open)
