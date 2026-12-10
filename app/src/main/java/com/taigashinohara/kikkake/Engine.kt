@@ -244,15 +244,21 @@ object Engine {
     // AIに聞く：端末内AI（Gemini Nano、状態機械つき）→ ダメなら APIキーで Gemini API、の順に試す
     private fun askAi(context: Context, prompt: String): AiOutcome {
         val store = StateStore(context)
-        val device = onDeviceAi(store, onDeviceClient())
-        val answer = try { kotlinx.coroutines.runBlocking { device.generate(prompt) } } catch (e: Exception) { null }
+        // 端末AIのクライアントは AICore への接続を持つので、答えを受け取ったら必ず閉じる
+        // （以前は作るだけで閉じず、実行のたびに接続が残っていた）
+        var backgroundBlocked = false
+        val answer = onDeviceAi(store, onDeviceClient(), stamp = aicoreStamp(context)).use { device ->
+            val a = try { kotlinx.coroutines.runBlocking { device.generate(prompt) } } catch (e: Exception) { null }
+            backgroundBlocked = device.backgroundBlocked
+            a
+        }
         if (answer != null) return AiOutcome(answer, null)
         val key = store.aiApiKey
         if (key.isNotBlank()) {
             val api = askApiAi(key, prompt)
             if (api.answer != null) return api
         }
-        if (device.backgroundBlocked) return AiOutcome(null, null, needsForeground = true)
+        if (backgroundBlocked) return AiOutcome(null, null, needsForeground = true)
         // 端末AIが「モデルの準備が必要」で止まった時は、準備の場所を案内する
         val note = if (store.onDeviceAiError.contains("未ダウンロード"))
             "端末AIのモデルが未ダウンロードです。カスタマイズ画面の「端末AI」で準備できます" else null

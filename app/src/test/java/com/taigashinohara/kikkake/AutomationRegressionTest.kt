@@ -54,8 +54,12 @@ class AutomationRegressionTest {
     fun blockedBackgroundAiAsksForATapAndRunsOnceInForeground() = runBlocking {
         val original = Engine.onDeviceClient
         var foreground = false
+        var created = 0
+        var closed = 0
         Engine.onDeviceClient = {
+            created++
             object : OnDeviceTextClient {
+                override fun close() { closed++ }
                 override suspend fun checkStatus() = OnDeviceStatus.AVAILABLE
                 override suspend fun downloadModel(onProgress: (Int) -> Unit, onTotalBytes: (Long) -> Unit) = Unit
                 override suspend fun generate(prompt: String) =
@@ -85,6 +89,9 @@ class AutomationRegressionTest {
             assertNull(Engine.takeAiTap(app, Intent(intent))) // 通知1件につき1回
             foreground = true
             assertEquals("ok", Engine.execute(app, resumed, manual = true).status)
+            // 端末AIのクライアントは、作った数だけ閉じている（拒否された回も答えた回も）
+            assertTrue(created >= 2)
+            assertEquals(created, closed)
         } finally {
             Engine.onDeviceClient = original
         }
