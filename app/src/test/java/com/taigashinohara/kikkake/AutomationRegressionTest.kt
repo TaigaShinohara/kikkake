@@ -57,7 +57,7 @@ class AutomationRegressionTest {
         Engine.onDeviceClient = {
             object : OnDeviceTextClient {
                 override suspend fun checkStatus() = OnDeviceStatus.AVAILABLE
-                override suspend fun downloadModel(onProgress: (Int) -> Unit) = Unit
+                override suspend fun downloadModel(onProgress: (Int) -> Unit, onTotalBytes: (Long) -> Unit) = Unit
                 override suspend fun generate(prompt: String) =
                     if (foreground) "答え" else throw BackgroundUseBlockedException()
             }

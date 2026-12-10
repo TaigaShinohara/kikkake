@@ -68,6 +68,10 @@ import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -349,17 +353,45 @@ fun rememberApps(): List<AppEntry>? {
     return apps
 }
 
+// 入力欄つきのダイアログを画面テストで試すための切り替え。true のときはダイアログを別の窓にせず、その場に描く。
+// （Robolectric では、別窓のダイアログに入力欄があると描画が落ち着かず、テストが進まないため。アプリ本体では常に false）
+val LocalInlineDialogs = staticCompositionLocalOf { false }
+
+@Composable
+fun KikkakeDialog(
+    onDismissRequest: () -> Unit,
+    title: @Composable () -> Unit,
+    text: @Composable () -> Unit,
+    confirmButton: @Composable () -> Unit,
+    dismissButton: @Composable () -> Unit
+) {
+    if (!LocalInlineDialogs.current) {
+        AlertDialog(onDismissRequest = onDismissRequest, title = title, text = text, confirmButton = confirmButton, dismissButton = dismissButton)
+        return
+    }
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        Surface(shape = RoundedCornerShape(28.dp), color = MaterialTheme.colorScheme.surface, modifier = Modifier.padding(24.dp)) {
+            Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                ProvideTextStyle(MaterialTheme.typography.headlineSmall) { title() }
+                text()
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) { dismissButton(); confirmButton() }
+            }
+        }
+    }
+}
+
 private data class ActionConfirmation(val macro: Macro?, val title: String, val button: String, val onConfirm: (Macro) -> Unit)
 
 // ---- ダイアログ（KikkakeScreens から切り出し。入力中の状態は各ダイアログの中で持つ） ----
 
 @Composable
 private fun ImportDialog(onDismiss: () -> Unit, onAdd: (List<Macro>) -> Unit) {
-    var text by remember { mutableStateOf("") }
-    var preview by remember { mutableStateOf<List<Macro>?>(null) }
-    var error by remember { mutableStateOf(false) }
-    val shown = preview
-    AlertDialog(
+    // 貼り付けた文と確認中かどうかは、回転しても消えないよう保つ（確認の一覧は文から作り直す）
+    var text by rememberSaveable { mutableStateOf("") }
+    var previewing by rememberSaveable { mutableStateOf(false) }
+    var error by rememberSaveable { mutableStateOf(false) }
+    val shown = remember(text, previewing) { if (previewing) importJson(text)?.takeIf { it.isNotEmpty() } else null }
+    KikkakeDialog(
         onDismissRequest = onDismiss,
         title = { Text(if (shown == null) "自動化を読み込む" else "読み込む内容を確認") },
         text = {
@@ -387,8 +419,9 @@ private fun ImportDialog(onDismiss: () -> Unit, onAdd: (List<Macro>) -> Unit) {
         confirmButton = {
             TextButton(onClick = {
                 if (shown == null) {
-                    preview = importJson(text)?.takeIf { it.isNotEmpty() }
-                    error = preview == null
+                    val ok = importJson(text)?.isNotEmpty() == true
+                    previewing = ok
+                    error = !ok
                 } else {
                     onAdd(shown)
                 }
@@ -426,37 +459,90 @@ private fun ExportConfirmDialog(kinds: List<String>, onConfirm: () -> Unit, onDi
     )
 }
 
+// AIに聞く の設定（状態を持つ側）。キーの読み書きは裏で行う
 @Composable
-private fun AiSettingsDialog(stateStore: StateStore, onSaved: (keySet: Boolean) -> Unit, onDismiss: () -> Unit) {
-    var input by remember { mutableStateOf("") }
-    var error by remember { mutableStateOf(false) }
+private fun AiSettingsDialog(stateStore: StateStore, onChanged: (ApiKeyStatus) -> Unit, onDismiss: () -> Unit) {
+    var status by remember { mutableStateOf<ApiKeyStatus?>(null) }
     var saving by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
-    AlertDialog(
+    LaunchedEffect(stateStore) { status = withContext(Dispatchers.IO) { stateStore.aiApiKeyStatus() } }
+    fun write(key: String, failure: String) {
+        saving = true; error = null
+        scope.launch {
+            val ok = withContext(Dispatchers.IO) { runCatching { stateStore.aiApiKey = key }.isSuccess }
+            saving = false
+            if (ok) {
+                val next = withContext(Dispatchers.IO) { stateStore.aiApiKeyStatus() }
+                status = next
+                onChanged(next)
+            } else error = failure
+        }
+    }
+    AiKeySettingsDialog(
+        status = status, saving = saving, error = error,
+        onSave = { key -> write(key, "キーを保存できませんでした。") },
+        onDelete = { write("", "キーを削除できませんでした。") },
+        onDismiss = onDismiss
+    )
+}
+
+// AIに聞く の設定（表示側）。
+// - 設定済みなら末尾4桁で示す。空欄で保存しても消さない（以前は空欄保存＝削除で、開いて閉じるだけで消えた）
+// - 削除は専用のボタンと確認から
+// - 入力欄はキーボードに学習・予測させない。入力中のキーは画面の保存状態に入れない（回転で消えてよい）
+@Composable
+internal fun AiKeySettingsDialog(
+    status: ApiKeyStatus?, saving: Boolean, error: String?,
+    onSave: (String) -> Unit, onDelete: () -> Unit, onDismiss: () -> Unit
+) {
+    var input by remember { mutableStateOf("") }
+    var confirmDelete by remember { mutableStateOf(false) }
+    KikkakeDialog(
         onDismissRequest = { if (!saving) onDismiss() },
         title = { Text("AIに聞く の設定") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("まず端末内の Gemini Nano を試します。キーを保存すると、端末内で回答できない時に質問文を Google の Gemini API に送信します。", fontSize = 14.sp)
-                OutlinedTextField(value = input, onValueChange = { input = it }, label = { Text("Gemini APIキー（任意）") }, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth(), singleLine = true, shape = RoundedCornerShape(16.dp))
-                Text("キーは端末内で暗号化し、バックアップに含めません。空欄で保存すると削除します。", fontSize = 13.sp, color = Palette.InkSoft)
-                if (error) Text("キーを保存できませんでした。", color = Palette.Pink)
+                when (status) {
+                    null -> Text("いまのキー：確認中…", fontSize = 13.sp, color = Palette.InkSoft)
+                    ApiKeyStatus.None -> Text("いまのキー：未設定", fontSize = 13.sp, color = Palette.InkSoft)
+                    is ApiKeyStatus.Saved -> Text("いまのキー：設定済み（末尾 ${status.suffix}）", fontSize = 13.sp, color = Palette.Ink, fontWeight = FontWeight.Bold)
+                    ApiKeyStatus.Unreadable -> Text("保存したキーを読めなくなりました（端末の暗号鍵が変わった可能性があります）。もう一度入力してください。", fontSize = 13.sp, color = Palette.Orange, fontWeight = FontWeight.Bold)
+                }
+                OutlinedTextField(
+                    value = input, onValueChange = { input = it },
+                    label = { Text(if (status is ApiKeyStatus.Saved) "新しいキー（変える時だけ）" else "Gemini APIキー（任意）") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false, imeAction = ImeAction.Done),
+                    modifier = Modifier.fillMaxWidth(), singleLine = true, shape = RoundedCornerShape(16.dp), enabled = !saving
+                )
+                Text("キーは端末内で暗号化し、バックアップに含めません。変えない時は空欄のままで大丈夫です。", fontSize = 13.sp, color = Palette.InkSoft)
+                if (status is ApiKeyStatus.Saved || status == ApiKeyStatus.Unreadable) {
+                    TextButton(enabled = !saving, onClick = { confirmDelete = true }) { Text("キーを削除…", color = Palette.Orange) }
+                }
+                if (error != null) Text(error, color = Palette.Pink)
             }
         },
         confirmButton = {
-            TextButton(enabled = !saving, onClick = {
-                val key = input.trim()
-                saving = true
-                scope.launch {
-                    val saved = withContext(Dispatchers.IO) { runCatching { stateStore.aiApiKey = key }.isSuccess }
-                    saving = false
-                    error = !saved
-                    if (saved) onSaved(key.isNotBlank())
+            TextButton(enabled = !saving && input.isNotBlank(), onClick = {
+                when (val r = ApiKeyEdit.onSave(input)) {
+                    ApiKeyEdit.Result.Keep -> {}
+                    is ApiKeyEdit.Result.Replace -> { onSave(r.key); input = "" }
                 }
             }) { Text("保存する") }
         },
-        dismissButton = { TextButton(enabled = !saving, onClick = onDismiss) { Text("やめる") } }
+        dismissButton = { TextButton(enabled = !saving, onClick = onDismiss) { Text("閉じる") } }
     )
+    if (confirmDelete) {
+        KikkakeDialog(
+            onDismissRequest = { confirmDelete = false },
+            title = { Text("APIキーを削除しますか？") },
+            text = { Text("削除すると、端末内で答えられない時に Gemini API を使わなくなります。使うには、もう一度キーを入力します。") },
+            confirmButton = { TextButton(onClick = { confirmDelete = false; onDelete() }) { Text("削除する", color = Palette.Orange) } },
+            dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("やめる") } }
+        )
+    }
 }
 
 @Composable
@@ -547,7 +633,8 @@ private fun KikkakeScreens(snackbarHost: SnackbarHostState) {
 
     // 通知許可は、最初の自動化ができてから頼む（UX-15）。
     // 保存直後の許可案内（permGuide）が出ている間は待ち、閉じてから窓を出す（2つが重ならないように）
-    var permGuide by remember { mutableStateOf<Macro?>(null) }
+    // 確認ダイアログは回転・プロセス死をまたいで出したままにする
+    var permGuide by rememberSaveable(stateSaver = MacroSaver) { mutableStateOf<Macro?>(null) }
     val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { resumeTick++ }
     var askedForNotifications by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(screen, macros, monitoringEnabled, permGuide) {
@@ -560,7 +647,12 @@ private fun KikkakeScreens(snackbarHost: SnackbarHostState) {
     }
 
     val wizard = rememberSaveable(saver = WizardState.Saver) { WizardState() }
-    var showExportConfirm by remember { mutableStateOf(false) }
+    // ウィザードの画面内の状態（スクロール位置・「上級者向け」の開閉・「ことばで作る」の入力）を、
+    // アプリ選択の画面へ行って戻る間も保つ入れ物。新しく始める時に空にする
+    val wizardHolder = rememberSaveableStateHolder()
+    var showLeaveConfirm by rememberSaveable { mutableStateOf(false) }
+    // 確認ダイアログは回転・プロセス死をまたいで出したままにする（permGuide は通知の許可より前で宣言）
+    var showExportConfirm by rememberSaveable { mutableStateOf(false) }
     fun exportKinds() = exportSensitiveKinds(macros)
     fun shareExport() {
         val send = Intent(Intent.ACTION_SEND).apply { type = "text/plain"; putExtra(Intent.EXTRA_TEXT, exportJson(macros)) }
@@ -568,15 +660,15 @@ private fun KikkakeScreens(snackbarHost: SnackbarHostState) {
             scope.launch { snackbarHost.showSnackbar("書き出し先のアプリが見つかりませんでした") }
         }
     }
-    var showImport by remember { mutableStateOf(false) }
-    var confirmEnable by remember { mutableStateOf<Macro?>(null) }
-    var confirmTest by remember { mutableStateOf<Macro?>(null) }
-    var confirmTemplate by remember { mutableStateOf<Macro?>(null) }
+    var showImport by rememberSaveable { mutableStateOf(false) }
+    var confirmEnable by rememberSaveable(stateSaver = MacroSaver) { mutableStateOf<Macro?>(null) }
+    var confirmTest by rememberSaveable(stateSaver = MacroSaver) { mutableStateOf<Macro?>(null) }
+    var confirmTemplate by rememberSaveable(stateSaver = MacroSaver) { mutableStateOf<Macro?>(null) }
     // 確認ダイアログを挟んでも、追加後の案内文（「オフで追加したよ…」など）を失わないよう一緒に持つ
-    var confirmTemplateMessage by remember { mutableStateOf("") }
-    var confirmWizard by remember { mutableStateOf<Macro?>(null) }
-    var showAiSettings by remember { mutableStateOf(false) }
-    var aiKeySet by remember { mutableStateOf(false) }
+    var confirmTemplateMessage by rememberSaveable { mutableStateOf("") }
+    var confirmWizard by rememberSaveable(stateSaver = MacroSaver) { mutableStateOf<Macro?>(null) }
+    var showAiSettings by rememberSaveable { mutableStateOf(false) }
+    var aiKeyStatus by remember { mutableStateOf<ApiKeyStatus?>(null) }
 
     // 保存直後の許可案内。案内に通知の行があれば、それで通知を頼んだことにする（閉じた後にもう一度窓を出さない）
     fun showPermGuideIfNeeded(m: Macro) {
@@ -598,8 +690,14 @@ private fun KikkakeScreens(snackbarHost: SnackbarHostState) {
         afterMacroChange(id)
     }
     fun startWizard(m: Macro?) {
+        wizardHolder.removeState("wizard")
         wizard.begin(m)
+        showLeaveConfirm = false
         screen = "wizard"
+    }
+    // 1段目から抜ける時、保存していない変更があれば確かめる（黙って捨てない）
+    fun leaveWizard() {
+        if (wizard.isDirty) showLeaveConfirm = true else screen = "home"
     }
 
     fun runTest(m: Macro) {
@@ -652,6 +750,7 @@ private fun KikkakeScreens(snackbarHost: SnackbarHostState) {
             addMacro(draft, "作れたよ！「${draft.name}」")
         }
         confirmWizard = null
+        showLeaveConfirm = false
         screen = "home"
     }
 
@@ -682,7 +781,13 @@ private fun KikkakeScreens(snackbarHost: SnackbarHostState) {
     }
 
     if (screen == "wizard") {
-        BackHandler { if (wizard.step > 1) wizard.step-- else screen = "home" }
+        BackHandler { if (wizard.step > 1) wizard.step-- else leaveWizard() }
+        val saveWizard = {
+            val draft = wizardDraft()
+            if (draft.enabled && draft.actions.any { it.type.needsActivationConfirmation }) { showLeaveConfirm = false; confirmWizard = draft }
+            else persistWizard(draft)
+        }
+        wizardHolder.SaveableStateProvider("wizard") {
         WizardScreen(
             step = wizard.step, triggerName = wizard.trigger, param = wizard.param, actions = wizard.actions,
             constraintName = wizard.constraint, name = wizard.name, isEditing = wizard.editingId > 0,
@@ -696,20 +801,26 @@ private fun KikkakeScreens(snackbarHost: SnackbarHostState) {
             draftEntry = {
                 // 直している最中の自動化を、下書きで上書きしない
                 if (!wizard.isEditing) {
-                    val ai = remember { onDeviceAi(stateStore) }
+                    val ai = remember { onDeviceAi(stateStore, stamp = aicoreStamp(context)) }
+                    DisposableEffect(ai) { onDispose { ai.close() } }
                     ShortcutDraftCard(ai, rememberApps(), onDraft = { wizard.applyDraft(it) })
                 }
             },
             draftNote = wizard.draftNote,
             onDelete = if (wizard.editingId > 0) { { val m = macros.find { it.id == wizard.editingId }; if (m != null) { deleteMacro(m); screen = "home" } } } else null,
             onNext = { if (wizard.step < 3) wizard.step++ },
-            onBack = { if (wizard.step > 1) wizard.step-- else screen = "home" },
-            onSave = {
-                val draft = wizardDraft()
-                if (draft.enabled && draft.actions.any { it.type.needsActivationConfirmation }) confirmWizard = draft
-                else persistWizard(draft)
-            }
+            onBack = { if (wizard.step > 1) wizard.step-- else leaveWizard() },
+            onSave = saveWizard
         )
+        }
+        if (showLeaveConfirm) {
+            WizardLeaveDialog(
+                saveBlockedReason = configurationError(TriggerType.valueOf(wizard.trigger), wizard.param, wizard.actions),
+                onSave = saveWizard,
+                onDiscard = { showLeaveConfirm = false; screen = "home" },
+                onContinue = { showLeaveConfirm = false }
+            )
+        }
         confirmWizard?.let { draft ->
             AlertDialog(
                 onDismissRequest = { confirmWizard = null },
@@ -768,7 +879,7 @@ private fun KikkakeScreens(snackbarHost: SnackbarHostState) {
     if (showAiSettings) {
         AiSettingsDialog(
             stateStore = stateStore,
-            onSaved = { keySet -> aiKeySet = keySet; showAiSettings = false },
+            onChanged = { aiKeyStatus = it },
             onDismiss = { showAiSettings = false }
         )
     }
@@ -804,11 +915,16 @@ private fun KikkakeScreens(snackbarHost: SnackbarHostState) {
     // 「今日のおすすめ」のカレンダー読み取り。2回断られて窓が出なくなっても、設定画面から許可へ進める
     val askCalendarRead = rememberPermissionRequester("calendar_read") { resumeTick++ }
     if (screen == "customize") {
-        LaunchedEffect(stateStore) { aiKeySet = withContext(Dispatchers.IO) { stateStore.aiApiKey.isNotBlank() } }
+        LaunchedEffect(stateStore) { aiKeyStatus = withContext(Dispatchers.IO) { stateStore.aiApiKeyStatus() } }
         BackHandler { screen = "home" }
         CustomizeScreen(
             stateStore = stateStore,
-            aiKeySet = aiKeySet,
+            aiKeySet = aiKeyStatus is ApiKeyStatus.Saved,
+            aiKeyLabel = when (val k = aiKeyStatus) {
+                is ApiKeyStatus.Saved -> "APIキー：設定済み（末尾 ${k.suffix}）"
+                ApiKeyStatus.Unreadable -> "APIキー：読めなくなりました。再入力が必要です"
+                else -> null
+            },
             onBack = { screen = "home" },
             onOpenAiSettings = { showAiSettings = true },
             onExport = { if (exportKinds().isEmpty()) shareExport() else showExportConfirm = true },
@@ -964,12 +1080,32 @@ private fun KikkakeScreens(snackbarHost: SnackbarHostState) {
 // 端末AIの診断3点セット（状態確認／モデルを準備／生成を試す）。モデルのDLはここからだけ始める
 @Composable
 private fun OnDeviceAiCard(store: StateStore) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var statusName by remember { mutableStateOf(store.onDeviceAiStatus) }
     var busy by remember { mutableStateOf(false) }
-    var progress by remember { mutableStateOf<Int?>(null) }
     var message by remember { mutableStateOf<String?>(null) }
     var errorDetail by remember { mutableStateOf(store.onDeviceAiError) }
+    // モデルの準備はアプリの寿命で動く（画面を離れても続く）。ここでは進み具合を映すだけ
+    val prep by ModelPreparation.state.collectAsState()
+    val preparing = prep is ModelPrepState.Running
+    var sawPrepRunning by remember { mutableStateOf(preparing) }
+    LaunchedEffect(prep) {
+        when (val p = prep) {
+            is ModelPrepState.Running -> sawPrepRunning = true
+            is ModelPrepState.Finished -> if (sawPrepRunning) {
+                sawPrepRunning = false
+                statusName = store.onDeviceAiStatus
+                errorDetail = store.onDeviceAiError
+                message = if (p.ok) "モデルの準備ができました" else "ダウンロードできませんでした。Wi-Fiにつないで、もう一度試してください"
+            }
+            ModelPrepState.Idle -> {}
+        }
+    }
+    val metered = remember(prep) {
+        runCatching { context.getSystemService(android.net.ConnectivityManager::class.java)?.isActiveNetworkMetered == true }.getOrDefault(false)
+    }
+    fun newAi() = onDeviceAi(store, stamp = aicoreStamp(context))
     val statusLabel = when (statusName) {
         "AVAILABLE" -> "使えます"
         "NEEDS_DOWNLOAD" -> "モデルの準備が必要です"
@@ -982,15 +1118,24 @@ private fun OnDeviceAiCard(store: StateStore) {
             Text("端末AI（Gemini Nano）", fontWeight = FontWeight.Bold, color = Palette.Ink, fontSize = 16.sp)
             Text("状態：$statusLabel", color = Palette.InkSoft, fontSize = 13.sp, lineHeight = 21.sp)
             Text("対応端末では、質問が端末の外に出ません。モデルのダウンロードは、この画面からだけ始めます。", color = Palette.InkSoft, fontSize = 13.sp, lineHeight = 21.sp)
-            if (progress != null) Text("モデルをダウンロード中… ${progress}%", color = Palette.Sky, fontSize = 13.sp, lineHeight = 21.sp)
+            if (statusName == "NEEDS_DOWNLOAD" || preparing) {
+                Text("モデルは大きなファイルです（端末により数GBになることがあります）。Wi-Fiにつないで、空き容量に余裕がある時に準備してください。", color = Palette.InkSoft, fontSize = 13.sp, lineHeight = 21.sp)
+                if (metered) Text("いまは従量制の回線（モバイルデータ等）です。Wi-Fiでの準備をおすすめします。", color = Palette.Orange, fontSize = 13.sp, lineHeight = 21.sp)
+            }
+            (prep as? ModelPrepState.Running)?.let { r ->
+                val size = r.totalBytes?.let { "（全体 約${"%.1f".format(it / 1_000_000_000.0)}GB）" }.orEmpty()
+                Text("モデルをダウンロード中… ${r.percent?.let { "$it%" } ?: "開始しています"}$size", color = Palette.Sky, fontSize = 13.sp, lineHeight = 21.sp)
+                LinearProgressIndicator(progress = { (r.percent ?: 0) / 100f }, modifier = Modifier.fillMaxWidth(), color = Palette.Sky)
+                Text("この画面を離れても準備は続きます。", color = Palette.InkSoft, fontSize = 12.sp, lineHeight = 19.sp)
+            }
             if (message != null) Text(message!!, color = Palette.Ink, fontSize = 13.sp, lineHeight = 21.sp)
             if (errorDetail.isNotBlank()) Text("直近の失敗：$errorDetail", color = Palette.Orange, fontSize = 12.sp, lineHeight = 19.sp)
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 TapTarget(onClick = {
-                    if (busy) return@TapTarget
+                    if (busy || preparing) return@TapTarget
                     busy = true; message = null
                     scope.launch {
-                        val st = withContext(Dispatchers.IO) { onDeviceAi(store).status(force = true) }
+                        val st = withContext(Dispatchers.IO) { newAi().use { it.status(force = true) } }
                         statusName = store.onDeviceAiStatus.ifBlank { st.name }
                         if (st == OnDeviceStatus.CHECK_FAILED) statusName = "CHECK_FAILED"
                         errorDetail = store.onDeviceAiError
@@ -1002,26 +1147,19 @@ private fun OnDeviceAiCard(store: StateStore) {
                     }
                 }
                 TapTarget(onClick = {
-                    if (busy) return@TapTarget
-                    busy = true; message = null; progress = 0
-                    scope.launch {
-                        val ok = withContext(Dispatchers.IO) { onDeviceAi(store).prepareModel { p -> progress = p } }
-                        progress = null
-                        statusName = store.onDeviceAiStatus
-                        errorDetail = store.onDeviceAiError
-                        message = if (ok) "モデルの準備ができました" else "ダウンロードできませんでした"
-                        busy = false
-                    }
+                    if (busy || preparing) return@TapTarget
+                    message = null
+                    ModelPreparation.start { newAi() }
                 }, pressStyle = true) {
                     Box(Modifier.clip(RoundedCornerShape(999.dp)).background(tintBrush(Palette.SkyBg)).padding(horizontal = 16.dp, vertical = 9.dp)) {
                         Text("モデルを準備", color = Palette.Sky, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                     }
                 }
                 TapTarget(onClick = {
-                    if (busy) return@TapTarget
+                    if (busy || preparing) return@TapTarget
                     busy = true; message = null
                     scope.launch {
-                        val answer = withContext(Dispatchers.IO) { onDeviceAi(store).verifyGeneration() }
+                        val answer = withContext(Dispatchers.IO) { newAi().use { it.verifyGeneration() } }
                         statusName = store.onDeviceAiStatus
                         errorDetail = store.onDeviceAiError
                         message = if (answer != null) "生成できました：$answer" else "生成できませんでした"
@@ -1043,7 +1181,8 @@ fun CustomizeScreen(
     dayFeedEnabled: Boolean = false, dayFeedPermMissing: Boolean = false, onToggleDayFeed: (Boolean) -> Unit = {},
     onRequestCalendar: () -> Unit = {},
     monitoringEnabled: Boolean = false, monitoringRunning: Boolean = false, onToggleMonitoring: (Boolean) -> Unit = {},
-    stateStore: StateStore? = null
+    stateStore: StateStore? = null,
+    aiKeyLabel: String? = null
 ) {
     Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp)) {
         Spacer(Modifier.height(12.dp))
@@ -1054,7 +1193,7 @@ fun CustomizeScreen(
             Box(Modifier.fillMaxWidth().glass(20, Palette.GlassCard).padding(16.dp)) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("AIに聞く の設定", fontWeight = FontWeight.Bold, color = Palette.Ink, fontSize = 16.sp)
-                    Text(if (aiKeySet) "APIキー：設定済み" else "APIキー：未設定", color = Palette.InkSoft, fontSize = 13.sp, lineHeight = 21.sp)
+                    Text(aiKeyLabel ?: if (aiKeySet) "APIキー：設定済み" else "APIキー：未設定", color = if (aiKeyLabel?.contains("再入力") == true) Palette.Orange else Palette.InkSoft, fontSize = 13.sp, lineHeight = 21.sp)
                     TapTarget(onClick = { onOpenAiSettings() }, pressStyle = true) {
 Box(Modifier.clip(RoundedCornerShape(999.dp)).background(tintBrush(Palette.SkyBg)).padding(horizontal = 16.dp, vertical = 9.dp)) {
                         Text("設定する", color = Palette.Sky, fontWeight = FontWeight.Bold, fontSize = 14.sp)

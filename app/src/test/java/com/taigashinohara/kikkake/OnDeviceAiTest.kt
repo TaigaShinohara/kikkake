@@ -25,7 +25,7 @@ class OnDeviceAiTest {
             return statusResult
         }
 
-        override suspend fun downloadModel(onProgress: (Int) -> Unit) {
+        override suspend fun downloadModel(onProgress: (Int) -> Unit, onTotalBytes: (Long) -> Unit) {
             downloadCalls++
             onProgress(50)
             onProgress(100)
@@ -117,5 +117,66 @@ class OnDeviceAiTest {
         assertEquals(1, rig.client.downloadCalls)
         assertEquals(listOf(50, 100), progresses)
         assertEquals(OnDeviceStatus.AVAILABLE, rig.cached)
+    }
+
+    // 進捗が止まったダウンロードは打ち切って失敗にする（全体の時間では切らない）
+    @Test fun prepareModel_stalledDownload_failsWithDetail() = runBlocking {
+        val stuck = object : OnDeviceTextClient {
+            override suspend fun checkStatus() = OnDeviceStatus.NEEDS_DOWNLOAD
+            override suspend fun downloadModel(onProgress: (Int) -> Unit, onTotalBytes: (Long) -> Unit) {
+                onProgress(10)
+                kotlinx.coroutines.awaitCancellation()
+            }
+            override suspend fun generate(prompt: String) = ""
+        }
+        var saved: OnDeviceStatus? = null
+        var error = ""
+        val ai = OnDeviceAi(stuck, saveCachedStatus = { saved = it }, saveErrorDetail = { error = it }, downloadStallTimeoutMs = 200)
+        assertEquals(false, ai.prepareModel {})
+        assertNull(saved)
+        assertTrue(error, error.contains("進まなく"))
+    }
+
+    // 進捗が続いていれば、止まり判定の時間を超えても打ち切らない
+    @Test fun prepareModel_slowButProgressing_succeeds() = runBlocking {
+        val slow = object : OnDeviceTextClient {
+            override suspend fun checkStatus() = OnDeviceStatus.NEEDS_DOWNLOAD
+            override suspend fun downloadModel(onProgress: (Int) -> Unit, onTotalBytes: (Long) -> Unit) {
+                onTotalBytes(2_000_000_000L)
+                for (p in 1..10) { kotlinx.coroutines.delay(60); onProgress(p * 10) }
+            }
+            override suspend fun generate(prompt: String) = ""
+        }
+        var total = 0L
+        val ai = OnDeviceAi(slow, downloadStallTimeoutMs = 200)
+        assertTrue(ai.prepareModel(onProgress = {}, onTotalBytes = { total = it }))
+        assertEquals(2_000_000_000L, total)
+    }
+
+    @Test fun close_closesClient() {
+        var closed = false
+        val c = object : OnDeviceTextClient {
+            override suspend fun checkStatus() = OnDeviceStatus.AVAILABLE
+            override suspend fun downloadModel(onProgress: (Int) -> Unit, onTotalBytes: (Long) -> Unit) {}
+            override suspend fun generate(prompt: String) = ""
+            override fun close() { closed = true }
+        }
+        OnDeviceAi(c).use { }
+        assertTrue(closed)
+    }
+
+    // 判定キャッシュの期限：「使えない」も1日で確かめ直す。AICore が更新されたら期限内でも確かめ直す
+    @Test fun cacheFresh_expiresAndFollowsAicoreUpdates() {
+        val day = 24L * 60 * 60 * 1000
+        val t0 = 1_000_000L
+        assertTrue(OnDeviceAi.cacheFresh(OnDeviceStatus.UNAVAILABLE, t0, "1:1", t0 + day - 1, "1:1"))
+        assertEquals(false, OnDeviceAi.cacheFresh(OnDeviceStatus.UNAVAILABLE, t0, "1:1", t0 + day, "1:1"))
+        assertEquals(false, OnDeviceAi.cacheFresh(OnDeviceStatus.UNAVAILABLE, t0, "1:1", t0 + 1, "2:5"))
+        assertEquals(false, OnDeviceAi.cacheFresh(OnDeviceStatus.NEEDS_DOWNLOAD, t0, "", t0 + 60L * 60 * 1000, ""))
+        assertTrue(OnDeviceAi.cacheFresh(OnDeviceStatus.AVAILABLE, t0, "", t0 + 6 * day, ""))
+        assertEquals(false, OnDeviceAi.cacheFresh(OnDeviceStatus.AVAILABLE, t0, "", t0 + 7 * day, ""))
+        assertEquals(false, OnDeviceAi.cacheFresh(OnDeviceStatus.CHECK_FAILED, t0, "", t0 + 1, ""))
+        // 時刻の記録が無い古いキャッシュ（前の版で保存したもの）は確かめ直す
+        assertEquals(false, OnDeviceAi.cacheFresh(OnDeviceStatus.UNAVAILABLE, 0L, "", t0, ""))
     }
 }

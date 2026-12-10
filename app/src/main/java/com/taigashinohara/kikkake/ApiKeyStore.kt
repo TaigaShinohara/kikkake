@@ -12,22 +12,52 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
+// 保存したキーの様子。画面には末尾4桁だけ見せ、キー全体は出さない
+sealed interface ApiKeyStatus {
+    data object None : ApiKeyStatus
+    data class Saved(val suffix: String) : ApiKeyStatus
+    // 暗号の鍵が失われた等で、保存したキーを読めなくなった。再入力が必要
+    data object Unreadable : ApiKeyStatus
+}
+
+// キー設定ダイアログの保存ボタンが何をするか。空欄の保存では消さない（削除は専用ボタンから）
+object ApiKeyEdit {
+    sealed interface Result {
+        data object Keep : Result
+        data class Replace(val key: String) : Result
+    }
+
+    fun onSave(input: String): Result = input.trim().let { if (it.isEmpty()) Result.Keep else Result.Replace(it) }
+
+    fun suffix(key: String): String = key.trim().takeLast(4)
+}
+
 internal class ApiKeyStore(context: Context, private val legacy: SharedPreferences) {
     private val file = AtomicFile(File(context.noBackupFilesDir, "gemini-key"))
 
-    fun read(): String = synchronized(lock) {
+    // 読めない時は空を返す（AIに聞くは端末AIだけで動く）。読めない理由は status() で分かる
+    fun read(): String = synchronized(lock) { readOrThrow().getOrDefault("") }
+
+    fun status(): ApiKeyStatus = synchronized(lock) {
+        readOrThrow().fold(
+            onSuccess = { if (it.isBlank()) ApiKeyStatus.None else ApiKeyStatus.Saved(ApiKeyEdit.suffix(it)) },
+            onFailure = { ApiKeyStatus.Unreadable }
+        )
+    }
+
+    private fun readOrThrow(): Result<String> = synchronized(lock) {
         runCatching {
             if (file.baseFile.exists()) {
                 val bytes = file.readFully()
                 require(bytes.size > IV_SIZE)
                 val cipher = Cipher.getInstance(TRANSFORMATION)
                 cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, bytes.copyOf(IV_SIZE)))
-                return@synchronized cipher.doFinal(bytes, IV_SIZE, bytes.size - IV_SIZE).decodeToString()
+                return@runCatching cipher.doFinal(bytes, IV_SIZE, bytes.size - IV_SIZE).decodeToString()
             }
             val previous = legacy.getString(LEGACY_ENTRY, "").orEmpty()
             if (previous.isNotBlank()) write(previous)
             previous
-        }.getOrDefault("")
+        }
     }
 
     fun write(value: String) = synchronized(lock) {

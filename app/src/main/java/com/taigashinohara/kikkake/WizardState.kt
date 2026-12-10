@@ -20,8 +20,18 @@ class WizardState {
     var step by mutableStateOf(1)
     // 端末AIの下書きから来たときの注意書き（改行区切り）。null は手で作っている
     var draftNote by mutableStateOf<String?>(null)
+    // 始めた時点の入力。いまの入力と比べて「変えたか」を判断する（戻るで黙って捨てないため）
+    var baseline by mutableStateOf("")
+        private set
 
     val isEditing: Boolean get() = editingId > 0
+
+    // 保存していない変更があるか。段の移動だけでは変更に数えない。下書きを入れた直後は変更あり
+    val isDirty: Boolean get() = snapshot() != baseline
+
+    private fun snapshot(): String =
+        (listOf(trigger, param, constraint, constraintParam, name) + actions.flatMap { listOf(it.type.name, it.param) })
+            .joinToString("\u0001")
 
     // 既存の自動化を直す（m あり）か、新しくつくる（m なし）かで、入力を初期化して1段目から始める
     fun begin(m: Macro?) {
@@ -44,6 +54,7 @@ class WizardState {
         }
         step = 1
         draftNote = null
+        baseline = snapshot()
     }
 
     // 端末AIの下書きを入れて、確認の3段目へ進む。保存は本人が行う
@@ -75,7 +86,7 @@ class WizardState {
     companion object {
         val Saver = listSaver<WizardState, String>(
             save = { w ->
-                listOf(w.editingId.toString(), w.trigger, w.param, w.constraint, w.constraintParam, w.name, w.step.toString(), w.draftNote ?: "\u0000") +
+                listOf(w.editingId.toString(), w.trigger, w.param, w.constraint, w.constraintParam, w.name, w.step.toString(), w.draftNote ?: "\u0000", w.baseline) +
                     w.actions.flatMap { listOf(it.type.name, it.param) }
             },
             restore = { l ->
@@ -83,9 +94,29 @@ class WizardState {
                     editingId = l[0].toLong(); trigger = l[1]; param = l[2]; constraint = l[3]
                     constraintParam = l[4]; name = l[5]; step = l[6].toInt()
                     draftNote = l[7].takeIf { it != "\u0000" }
-                    actions = l.drop(8).chunked(2).map { ActionItem(ActionType.valueOf(it[0]), it[1]) }
+                    baseline = l[8]
+                    actions = l.drop(9).chunked(2).map { ActionItem(ActionType.valueOf(it[0]), it[1]) }
                 }
             }
         )
     }
 }
+
+// 確認ダイアログに出している自動化を、画面の回転やプロセス死をまたいで保つ
+val MacroSaver = listSaver<Macro?, String>(
+    save = { m ->
+        if (m == null) emptyList()
+        else listOf(m.id.toString(), m.name, m.trigger.name, m.triggerParam, m.constraintType.name, m.constraintParam, m.enabled.toString(), m.lastRunAt.toString()) +
+            m.actions.flatMap { listOf(it.type.name, it.param) }
+    },
+    restore = { l ->
+        if (l.size < 8) null
+        else runCatching {
+            Macro(
+                id = l[0].toLong(), name = l[1], trigger = TriggerType.valueOf(l[2]), triggerParam = l[3],
+                actions = l.drop(8).chunked(2).map { ActionItem(ActionType.valueOf(it[0]), it[1]) },
+                constraintType = ConstraintType.valueOf(l[4]), constraintParam = l[5], enabled = l[6].toBoolean(), lastRunAt = l[7].toLong()
+            )
+        }.getOrNull()
+    }
+)
