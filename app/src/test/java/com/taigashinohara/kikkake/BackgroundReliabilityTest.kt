@@ -272,6 +272,26 @@ class BackgroundReliabilityTest {
         assertEquals(35.1709 to 136.8815, measuring.await())
     }
 
+    // 画面の「今いる場所を使う」も同じ測り方（時間切れ付き）を使う
+    @Test
+    fun useHereMeasuresWithTheSameProbeWhenNoRecentFix() = runBlocking {
+        shadowOf(app).grantPermissions(Manifest.permission.ACCESS_FINE_LOCATION)
+        var probes = 0
+        Engine.locationProbe = { _, timeout -> probes++; assertTrue(timeout in 1..Engine.LOCATION_PROBE_TIMEOUT_MS); 34.6937 to 135.5023 }
+        assertEquals(34.6937 to 135.5023, Engine.currentLatLng(app))
+        assertEquals(1, probes)
+    }
+
+    @Test
+    fun useHerePrefersARecentFixWithoutMeasuring() = runBlocking {
+        shadowOf(app).grantPermissions(Manifest.permission.ACCESS_FINE_LOCATION)
+        Engine.locationProbe = { _, _ -> throw AssertionError("直近の位置があるのに測った") }
+        val lm = app.getSystemService(android.location.LocationManager::class.java)
+        shadowOf(lm).setProviderEnabled(android.location.LocationManager.GPS_PROVIDER, true)
+        shadowOf(lm).setLastKnownLocation(android.location.LocationManager.GPS_PROVIDER, location(35.0, 135.0))
+        assertEquals(35.0 to 135.0, Engine.currentLatLng(app))
+    }
+
     private fun location(lat: Double, lng: Double) = Location("gps").apply {
         latitude = lat
         longitude = lng

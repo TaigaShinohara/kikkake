@@ -495,10 +495,19 @@ private fun TriggerDetailEditor(
 private fun UseHereButton(hasPoint: Boolean, onMessage: (String) -> Unit, onLocated: (Double, Double) -> Unit) {
     val context = LocalContext.current
     val located by rememberUpdatedState(onLocated)
+    val message by rememberUpdatedState(onMessage)
     var denied by rememberSaveable { mutableStateOf(false) }
-    fun fill() = Engine.currentLatLng(context) { point ->
-        if (point != null) located(point.first, point.second)
-        else onMessage("現在地を取れませんでした。端末の位置情報がオンか確かめて、もう一度押してね")
+    // 測っている間（最大20秒）は文言で知らせ、重ねて押しても測り直さない。画面を離れたら測位も取り消す
+    val scope = rememberCoroutineScope()
+    var measuring by remember { mutableStateOf(false) }
+    fun fill() {
+        if (measuring) return
+        measuring = true
+        scope.launch {
+            val point = try { Engine.currentLatLng(context) } finally { measuring = false }
+            if (point != null) located(point.first, point.second)
+            else message("現在地を取れませんでした。端末の位置情報がオンか確かめて、もう一度押してね")
+        }
     }
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         if (Engine.hasLocationPermission(context)) fill()
@@ -517,7 +526,14 @@ private fun UseHereButton(hasPoint: Boolean, onMessage: (String) -> Unit, onLoca
             else -> launcher.launch(arrayOf(android.Manifest.permission.ACCESS_FINE_LOCATION, android.Manifest.permission.ACCESS_COARSE_LOCATION))
         }
     }.glass(20, Palette.GlassCard).padding(16.dp)) {
-        Text(if (hasPoint) "場所は設定済み（タップで更新）" else "今いる場所を使う（必須）", fontWeight = FontWeight.Bold, color = Palette.Pink, fontSize = 15.sp)
+        Text(
+            when {
+                measuring -> "現在地を測っています…"
+                hasPoint -> "場所は設定済み（タップで更新）"
+                else -> "今いる場所を使う（必須）"
+            },
+            fontWeight = FontWeight.Bold, color = Palette.Pink, fontSize = 15.sp
+        )
     }
 }
 
