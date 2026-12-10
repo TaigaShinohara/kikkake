@@ -27,9 +27,15 @@ jobs:
       # 環境により崩れるため CI では行わない（手元の ./run-tests.sh で verify する）
       - name: Unit tests
         run: ./gradlew :app:testDebugUnitTest --stacktrace
+      # release の lint（エラーで失敗する。警告は通す）。署名鍵は不要（CI=true のときは鍵なしで構成される）
+      - name: Lint (release)
+        if: success() || failure()
+        run: ./gradlew :app:lintRelease --stacktrace
       - name: Upload test reports
         if: failure()
         uses: actions/upload-artifact@v4
         with:
           name: test-reports
-          path: app/build/reports/tests/
+          path: |
+            app/build/reports/tests/
+            app/build/reports/lint-results-release.*
