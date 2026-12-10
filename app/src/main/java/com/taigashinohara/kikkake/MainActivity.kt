@@ -1574,7 +1574,7 @@ fun MissingPermRows(macros: List<Macro>, tick: Int, compact: Boolean = false, on
         val i = Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS).apply { data = Uri.parse("package:" + context.packageName) }
         context.startActivity(i)
     }
-    if ("exact" in keys) PermRow("正確なアラームの許可", "時刻きっかけを正確に動かすために必要", "開いた画面で許可してね", compact = compact) {
+    if ("exact" in keys) PermRow("正確なアラームの許可", "許可がないと、時刻が数分ずれることがあります", "開いた画面で許可してね", compact = compact) {
         if (Build.VERSION.SDK_INT >= 31) {
             val i = Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM).apply { data = Uri.parse("package:" + context.packageName) }
             context.startActivity(i)
