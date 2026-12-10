@@ -11,7 +11,10 @@
 ## 開発
 
 - パッケージ: com.taigashinohara.kikkake
-- ビルド: `./gradlew assembleDebug`（Gradle 8.9 / JDK 21 / Android SDK 35-36）
+- 必要なもの：JDK 17 または 21（`scripts/find-jdk.sh` が自動で選ぶ。固定するなら `KIKKAKE_JAVA_HOME`）、Android SDK 35-36。Gradle 8.9 は wrapper で入る
+- ビルド: `./build.sh :app:assembleDebug`／リリース: `./build.sh :app:assembleRelease`（署名鍵 `.local/` が要る）
+- テスト: `./run-tests.sh`（単体テスト＋スクショのゴールデン照合）、`./run-tests.sh record`（スクショ再記録）、`./run-tests.sh ci`（照合なし＝CI と同じ）。詳細は docs/VERIFICATION.md
+- ストア審査のリスク: docs/PLAY_POLICY_RISK_2026-12.md
 - 仕様: docs/SPEC.md ／ アート方針: docs/ART_DIRECTION.md ／ UIカタログ: docs/UI_CATALOG.md
 
 ## 署名

@@ -33,6 +33,8 @@ class MacroStore(context: Context) {
         private val cacheLock = Any()
         private var cachedRaw: String? = null
         private var cachedList: List<Macro> = emptyList()
+        private const val BACKUP_PREFIX = "listUnreadable:"
+        private const val MAX_BACKUPS = 3
 
         // 壊れた1件は飛ばす。全体が読めないときも落とさず、空として返す。second は読み飛ばしがあったか
         private fun parseMacroList(raw: String): Pair<List<Macro>, Boolean> {
@@ -75,13 +77,37 @@ class MacroStore(context: Context) {
     fun load(): List<Macro> = synchronized(cacheLock) {
         val raw = prefs.getString("list", "[]") ?: "[]"
         if (raw == cachedRaw) return@synchronized cachedList.toList()
-        val parsed = runCatching { parseMacroList(raw) }.getOrElse { emptyList<Macro>() to true }
+        val parsed = runCatching { parseMacroList(raw) }.getOrNull()
         cachedRaw = raw
-        cachedList = parsed.first
-        if (parsed.second) {
-            runCatching { StateStore(appContext).recordRun("自動化", "partial", "壊れていた自動化を読み飛ばしました") }
+        cachedList = parsed?.first.orEmpty()
+        when {
+            // 全体が読めない：空として返すが、元の文字列は退避する。次の保存で上書きしても元データは残る
+            parsed == null -> {
+                preserveUnreadable(raw)
+                runCatching { StateStore(appContext).recordRun("自動化", "fail", "自動化の一覧を読めませんでした。元のデータは端末内に退避してあります") }
+            }
+            // 一部だけ壊れていた：読めた分で動くが、次の保存で壊れた分が消えるため丸ごと退避する
+            parsed.second -> {
+                preserveUnreadable(raw)
+                runCatching { StateStore(appContext).recordRun("自動化", "partial", "壊れていた自動化を読み飛ばしました。元のデータは端末内に退避してあります") }
+            }
         }
         cachedList.toList()
+    }
+
+    // 退避した元データ（新しい順）。復元・問い合わせ対応用
+    fun corruptBackups(): List<String> =
+        prefs.all.keys.filter { it.startsWith(BACKUP_PREFIX) }.sortedDescending().mapNotNull { prefs.getString(it, null) }
+
+    // 読めなかった保存内容を別キーへ退避する。同じ内容は二重に残さず、最大 MAX_BACKUPS 件に留める。
+    // 直後の save() が apply() で上書きしても先に残るよう commit() で書く
+    private fun preserveUnreadable(raw: String) {
+        if (raw.isBlank() || raw == "[]") return
+        val existing = prefs.all.filterKeys { it.startsWith(BACKUP_PREFIX) }
+        if (existing.values.any { it == raw }) return
+        val editor = prefs.edit()
+        existing.keys.sortedDescending().drop(MAX_BACKUPS - 1).forEach { editor.remove(it) }
+        editor.putString("$BACKUP_PREFIX${"%015d".format(System.currentTimeMillis())}", raw).commit()
     }
 
     fun update(transform: (List<Macro>) -> List<Macro>): List<Macro> = synchronized(cacheLock) {
@@ -114,6 +140,12 @@ class MacroStore(context: Context) {
     }
 
     fun save(list: List<Macro>) = synchronized(cacheLock) {
+        // load() を経ずに保存される場合も、まだ読んでいない保存内容が壊れていれば先に退避する
+        val stored = prefs.getString("list", null)
+        if (stored != null && stored != cachedRaw) {
+            val parsed = runCatching { parseMacroList(stored) }.getOrNull()
+            if (parsed == null || parsed.second) preserveUnreadable(stored)
+        }
         val arr = JSONArray()
         list.forEach { m ->
             val aArr = JSONArray()
