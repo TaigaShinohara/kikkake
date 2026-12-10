@@ -341,4 +341,20 @@ class LogicTest {
         val place = Macro(2, "家", TriggerType.LOCATION, "arrive@1,2", listOf(ActionItem(ActionType.VIBRATE)))
         assertEquals(setOf("location", "location_always"), missingPermKeys(listOf(named, place), all.copy(location = false, locationAlways = false)))
     }
+
+    // カードの「設定が要る：◯◯」に内部のキー名がそのまま出ないこと。足りない許可を全部出して、どのキーにも呼び名がある
+    @Test fun permKeyLabel_coversEveryKey() {
+        val none = Engine.PermState(
+            notif = false, dnd = false, write = false, exact = false, usage = false, location = false, calendar = false,
+            bt = false, notiflisten = false, monitoring = false, locationAlways = false, locationOn = false
+        )
+        val everyAction = ActionType.entries.map { ActionItem(it) }
+        val macros = TriggerType.entries.mapIndexed { i, t -> Macro(i.toLong(), t.name, t, "x", everyAction) }
+        // 場所の許可と一緒だと "wifi" は "location" にまとめられるので、名前つき Wi-Fi だけの組も見る
+        val wifiOnly = listOf(Macro(99, "帰宅", TriggerType.WIFI_CONNECTED, "MyHome", listOf(ActionItem(ActionType.VIBRATE))))
+        val keys = missingPermKeys(macros, none) + missingPermKeys(wifiOnly, none)
+        assertTrue("location_always" in keys)
+        keys.forEach { assertFalse("呼び名がないキー: $it", permKeyLabel(it) == it) }
+        assertEquals("位置情報の常時許可", permKeyLabel("location_always"))
+    }
 }
