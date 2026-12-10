@@ -1332,7 +1332,6 @@ fun TodayStrip(text: String) {
 fun FeedScreen(macros: List<Macro>, onUse: (Template) -> Unit, onOpenMySet: () -> Unit, showTrial: Boolean = false, onTrialPick: (String) -> Unit = {}, onTrialSkip: () -> Unit = {}, bookmarks: Set<String> = emptySet(), onToggleBookmark: (Template) -> Unit = {}, onOpenBookmarks: () -> Unit = {}, dayFeedEnabled: Boolean = false, refreshKey: Int = 0, monitoringRunning: Boolean = false,
                listState: LazyListState = rememberLazyListState(), expandedNames: Set<String>? = null, onToggleExpanded: (String) -> Unit = {}) {
     val permNeeds = rememberPermNeeds(refreshKey, monitoringRunning)
-    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val dayFeed = rememberDayFeed(dayFeedEnabled, macros, refreshKey)
     val recNames = dayFeed?.recommended?.map { it.macroName }?.toSet() ?: emptySet()
     // 項目のキーは「見ていたカード」に位置を固定する。先頭を見ているときに上へおすすめが差し込まれると、
@@ -1360,8 +1359,9 @@ Box(Modifier.clip(RoundedCornerShape(999.dp)).background(tintBrush(Palette.SkyBg
                 }
 }
             }
-            // 下端はフロートボタンの高さ＋ナビゲーションバーの分あける（3ボタンナビでも最後のカードが隠れない）
-            LazyColumn(state = listState, contentPadding = PaddingValues(bottom = 110.dp + navBottom), modifier = Modifier.fillMaxSize().padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            // 一覧は下のマイセットボタンの手前で終わらせる。ボタンを一覧の上に浮かせると、
+            // スクロール位置によってカードの「これを使う」に重なるため（3ボタンナビでも隠れない）
+            LazyColumn(state = listState, contentPadding = PaddingValues(bottom = 16.dp), modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 if (showTrial) {
                     item(key = "trial") { TrialCard(onPick = onTrialPick, onSkip = onTrialSkip) }
                 }
@@ -1378,12 +1378,12 @@ Box(Modifier.clip(RoundedCornerShape(999.dp)).background(tintBrush(Palette.SkyBg
                 }
                 itemsIndexed(Templates.filter { it.macroName !in recNames }, key = { _, t -> t.macroName }) { _, t -> FeedCard(t, Templates.indexOf(t), added = macros.any { it.name == t.macroName }, expanded = expandedNames?.contains(t.macroName), onToggleExpanded = { onToggleExpanded(t.macroName) }, onUse = { onUse(t) }, bookmarked = t.macroName in bookmarks, onToggleBookmark = { onToggleBookmark(t) }, missingKeys = permNeeds[t.macroName] ?: emptySet(), modifier = Modifier.animateItem()) }
             }
-        }
-        // マイセットへのフロートボタン（画面下部に常時表示）
-        Box(
-            Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 22.dp).shadow(10.dp, RoundedCornerShape(999.dp)).clip(RoundedCornerShape(999.dp)).background(solidBrush(Palette.Pink)).pressable { onOpenMySet() }.padding(horizontal = 26.dp, vertical = 14.dp)
-        ) {
-            Text("マイセット（${macros.size}件）", color = Palette.OnSolid, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+            // マイセットへのボタン（画面下部に常時表示。一覧とは重ねない）
+            Box(
+                Modifier.align(Alignment.CenterHorizontally).navigationBarsPadding().padding(top = 6.dp, bottom = 16.dp).shadow(10.dp, RoundedCornerShape(999.dp)).clip(RoundedCornerShape(999.dp)).background(solidBrush(Palette.Pink)).pressable { onOpenMySet() }.padding(horizontal = 26.dp, vertical = 14.dp)
+            ) {
+                Text("マイセット（${macros.size}件）", color = Palette.OnSolid, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+            }
         }
     }
 }
@@ -1620,25 +1620,29 @@ fun helpActionExamples(): List<String> = listOf(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun HelpScreen(onBack: () -> Unit) {
-    Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(20.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("← もどる", color = Palette.Sky, fontWeight = FontWeight.Bold, modifier = Modifier.clickable { onBack() }.tapTarget().padding(horizontal = 8.dp))
+    // 余白はスクロールの内側に付ける。外側に付けると、スクロールした中身が上の余白の帯で切れ、
+    // 帯にかかった「← もどる」が半分見えるのに押せなくなる。「もどる」はスクロールさせず上に固定する
+    Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
+        Row(Modifier.padding(start = 20.dp, end = 20.dp, top = 20.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("← もどる", color = Palette.Sky, fontWeight = FontWeight.Bold, modifier = Modifier.clickable(role = Role.Button) { onBack() }.tapTarget().padding(horizontal = 8.dp))
         }
-        Text("使い方", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = Palette.Ink)
-        Text("マイセットの「＋ つくる」から作れます。", fontSize = 15.sp, color = Palette.InkSoft, lineHeight = 24.sp)
-        Column {
-            HelpStep("1", Palette.Pink, Palette.PinkBg, "きっかけを選ぶ", "「22時になったら」「電池が減ったら」みたいな、始まりの合図。", helpTriggerExamples(), showLine = true)
-            HelpStep("2", Palette.Orange, Palette.OrangeBg, "やることを選ぶ", "静かにする、通知する…。組み合わせもOK。", helpActionExamples(), showLine = true)
-            HelpStep("3", Palette.Purple, Palette.PurpleBg, "保存するだけ", "あとはスマホがやってくれる。作ったら「試す」で試せます。", emptyList(), showLine = false)
-        }
-        Box(Modifier.fillMaxWidth().glass(20, Palette.GlassCard).padding(16.dp)) {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("困ったときは", fontWeight = FontWeight.Bold, fontSize = 18.sp, color = Palette.Ink)
-                HelpTip("動かない時は、マイセットの「権限チェック」を見てね。足りない許可があると動きません。")
-                HelpTip("充電・有線ヘッドホン・Wi-Fi・電池・アプリ開閉・場所・省電力・機内モード・集中モードには、バックグラウンド監視が必要です。")
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(top = 16.dp, bottom = 20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            Text("使い方", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = Palette.Ink)
+            Text("マイセットの「＋ つくる」から作れます。", fontSize = 15.sp, color = Palette.InkSoft, lineHeight = 24.sp)
+            Column {
+                HelpStep("1", Palette.Pink, Palette.PinkBg, "きっかけを選ぶ", "「22時になったら」「電池が減ったら」みたいな、始まりの合図。", helpTriggerExamples(), showLine = true)
+                HelpStep("2", Palette.Orange, Palette.OrangeBg, "やることを選ぶ", "静かにする、通知する…。組み合わせもOK。", helpActionExamples(), showLine = true)
+                HelpStep("3", Palette.Purple, Palette.PurpleBg, "保存するだけ", "あとはスマホがやってくれる。作ったら「試す」で試せます。", emptyList(), showLine = false)
             }
+            Box(Modifier.fillMaxWidth().glass(20, Palette.GlassCard).padding(16.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("困ったときは", fontWeight = FontWeight.Bold, fontSize = 18.sp, color = Palette.Ink)
+                    HelpTip("動かない時は、マイセットの「権限チェック」を見てね。足りない許可があると動きません。")
+                    HelpTip("充電・有線ヘッドホン・Wi-Fi・電池・アプリ開閉・場所・省電力・機内モード・集中モードには、バックグラウンド監視が必要です。")
+                }
+            }
+            Spacer(Modifier.height(24.dp))
         }
-        Spacer(Modifier.height(24.dp))
     }
 }
 
