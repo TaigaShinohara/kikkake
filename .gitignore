@@ -11,3 +11,6 @@ local.properties
 .env
 .kotlin/
 *.hprof
+*.keystore
+*.jks
+key.properties
