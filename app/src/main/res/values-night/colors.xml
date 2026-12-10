@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Palette のダーク値（Paper / PinkBg / Pink / Ink）に合わせる -->
+    <color name="kikkake_paper">#1B1713</color>
+    <color name="widget_surface">#3D2230</color>
+    <color name="widget_stroke">#5A2A40</color>
+    <color name="widget_title">#F78FB8</color>
+    <color name="widget_text">#F3EDE6</color>
+</resources>

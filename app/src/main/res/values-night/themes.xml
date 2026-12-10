@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 端末がダークのときは暗い紙色で開く（起動時に白く光らせない。アート方針：端末のダーク設定に追従） -->
+    <style name="Theme.Kikkake" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/kikkake_paper</item>
+    </style>
+</resources>

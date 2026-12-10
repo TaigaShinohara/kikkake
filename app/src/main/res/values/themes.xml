@@ -1,2 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
-<resources><style name="Theme.Kikkake" parent="android:Theme.Material.Light.NoActionBar" /></resources>
+<resources>
+    <!-- 起動直後（Compose が描く前）の窓の色を、アプリの紙色にそろえる。ダークは values-night 側で上書きする -->
+    <style name="Theme.Kikkake" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/kikkake_paper</item>
+    </style>
+</resources>
