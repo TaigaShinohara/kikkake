@@ -60,6 +60,7 @@ object PermNav {
         "exact" -> if (sdk >= 31) Intent(ACTION_REQUEST_SCHEDULE_EXACT_ALARM).setData(Uri.parse("package:" + context.packageName)) else appDetailsIntent(context)
         "usage" -> Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)
         "notiflisten" -> Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
+        "location_service" -> Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)
         else -> appDetailsIntent(context)
     }
 

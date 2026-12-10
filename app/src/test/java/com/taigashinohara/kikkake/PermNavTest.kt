@@ -84,7 +84,7 @@ class PermNavTest {
         assertEquals(listOf(android.Manifest.permission.READ_CALENDAR), PermNav.runtimePermissionsFor("calendar_read", 35))
         assertTrue(android.Manifest.permission.ACCESS_FINE_LOCATION in PermNav.runtimePermissionsFor("location", 35))
         // 特別な許可は窓で求められない
-        listOf("dnd", "write", "exact", "usage", "notiflisten", "location_always").forEach {
+        listOf("dnd", "write", "exact", "usage", "notiflisten", "location_always", "location_service", "wifi").forEach {
             assertTrue(it, PermNav.runtimePermissionsFor(it, 35).isEmpty())
         }
     }
@@ -94,6 +94,9 @@ class PermNavTest {
         assertEquals(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS, PermNav.settingsIntentFor("dnd", app).action)
         assertEquals(Settings.ACTION_USAGE_ACCESS_SETTINGS, PermNav.settingsIntentFor("usage", app).action)
         assertEquals(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS, PermNav.settingsIntentFor("notiflisten", app).action)
+        assertEquals(Settings.ACTION_LOCATION_SOURCE_SETTINGS, PermNav.settingsIntentFor("location_service", app).action)
+        // Wi-Fi名の位置情報はアプリ情報画面から（PR #32 の案内のまま）
+        assertEquals(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, PermNav.settingsIntentFor("wifi", app).action)
         assertEquals("android.settings.REQUEST_SCHEDULE_EXACT_ALARM", PermNav.settingsIntentFor("exact", app, 31).action)
         assertEquals(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, PermNav.settingsIntentFor("exact", app, 30).action)
         assertEquals(app.packageName, PermNav.settingsIntentFor("notif", app).getStringExtra(Settings.EXTRA_APP_PACKAGE))

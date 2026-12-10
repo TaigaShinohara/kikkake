@@ -114,7 +114,9 @@ object Engine {
     data class PermState(
         val notif: Boolean, val dnd: Boolean, val write: Boolean, val exact: Boolean,
         val usage: Boolean, val location: Boolean, val calendar: Boolean, val bt: Boolean, val notiflisten: Boolean,
-        val monitoring: Boolean = true, val locationAlways: Boolean = true
+        val monitoring: Boolean = true, val locationAlways: Boolean = true,
+        // 端末の「位置情報」スイッチ。オフだと Wi-Fi 名（SSID）が伏せられる
+        val locationOn: Boolean = true
     )
 
     fun snapshotPermState(context: Context): PermState = PermState(
@@ -128,8 +130,25 @@ object Engine {
         calendar = hasCalendarPermission(context),
         bt = hasBluetoothPermission(context),
         notiflisten = isNotificationListenerEnabled(context),
-        monitoring = DeviceMonitorService.running.value
+        monitoring = DeviceMonitorService.running.value,
+        locationOn = isLocationOn(context)
     )
+
+    fun isLocationOn(context: Context): Boolean = runCatching {
+        androidx.core.location.LocationManagerCompat.isLocationEnabled(context.getSystemService(android.location.LocationManager::class.java))
+    }.getOrDefault(true)
+
+    // 今つながっている Wi-Fi の名前。正確な位置情報の許可と位置情報スイッチがないと読めないので null。
+    // 画面（前面）から呼ぶ用。getConnectionInfo は API 31 で非推奨だが、前面での1回読みには引き続き使える
+    fun currentWifiName(context: Context): String? {
+        if (!hasLocationPermission(context)) return null
+        return try {
+            @Suppress("DEPRECATION")
+            Logic.cleanSsid(context.applicationContext.getSystemService(android.net.wifi.WifiManager::class.java)?.connectionInfo?.ssid)
+        } catch (_: SecurityException) {
+            null
+        }
+    }
 
     // 画面から現在地を使うとき用。直近の記録がなければ、いまの位置を1回だけ取りに行く
     fun currentLatLng(context: Context, onResult: (Pair<Double, Double>?) -> Unit) {

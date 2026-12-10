@@ -1302,7 +1302,8 @@ fun permKeyLabel(key: String): String = when (key) {
     "write" -> "明るさ変更"
     "exact" -> "正確な時刻"
     "usage" -> "使用状況"
-    "location" -> "位置情報"
+    "location", "wifi" -> "位置情報"
+    "location_service" -> "位置情報オン"
     "bt" -> "Bluetooth"
     "monitor" -> "バックグラウンド監視"
     "notiflisten" -> "通知へのアクセス"
@@ -1572,8 +1573,12 @@ fun missingPermKeys(macros: List<Macro>, s: Engine.PermState): Set<String> {
     if ((macros.any { it.trigger == TriggerType.LOCATION || it.trigger == TriggerType.SUN_EVENT } || macros.any { m -> m.actions.any { it.type == ActionType.LOCATION_NOTIFY || it.type == ActionType.WEATHER_NOTIFY } }) && !s.location) keys += "location"
     if (macros.any { m -> m.actions.any { it.type == ActionType.CALENDAR_ADD } } && !s.calendar) keys += "calendar"
     if (macros.any { it.trigger == TriggerType.BLUETOOTH } && !s.bt) keys += "bt"
-    if (macros.any { it.trigger == TriggerType.LOCATION } && !s.locationAlways) keys += "location_always"
-    if (macros.any { it.trigger == TriggerType.WIFI_CONNECTED && it.triggerParam.isNotBlank() } && !s.location && "location" !in keys) keys += "wifi"
+    // 名前つき Wi-Fi は SSID を読む。正確な位置情報・端末の位置情報スイッチ・裏で読むための「常に許可」の3つが要る。
+    // 1つでも欠けると SSID が伏せられ、その自動化は一度も動かない
+    val namedWifi = macros.any(Logic::needsWifiName)
+    if ((macros.any { it.trigger == TriggerType.LOCATION } || namedWifi) && !s.locationAlways) keys += "location_always"
+    if (namedWifi && !s.location && "location" !in keys) keys += "wifi"
+    if (namedWifi && !s.locationOn) keys += "location_service"
     if (macros.any { it.trigger == TriggerType.NOTIFICATION_POSTED } && !s.notiflisten) keys += "notiflisten"
     if (macros.any { it.trigger.needsDeviceMonitor } && !s.monitoring) keys += "monitor"
     return keys
@@ -1601,11 +1606,9 @@ fun MissingPermRows(macros: List<Macro>, tick: Int, compact: Boolean = false, on
     if ("exact" in keys) PermRow("正確なアラームの許可", "許可がないと、時刻が数分ずれることがあります", "開いた画面で許可してね", compact = compact) { open("exact") }
     if ("usage" in keys) PermRow("使用状況へのアクセス", "アプリの開閉を検出するために必要", "開いた一覧で『きっかけ』を選んで許可してね", compact = compact) { open("usage") }
     if ("location" in keys) PermRow("位置情報", "場所・天気・日の出や日の入りに必要", "「正確な位置情報」を許可してね", compact = compact) { askLocation() }
-    if ("location_always" in keys) PermRow("位置情報を常に許可", "アプリを閉じたあとも「家に着いたら」を見るために必要", "開いた画面で「権限」→「位置情報」→「常に許可」を選んでね", compact = compact) { open("location_always") }
-    if ("wifi" in keys) PermRow("位置情報", "家のWi-Fi名を見分けるために必要", "「正確な位置情報」を有効にしてください", compact = compact) {
-        val i = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply { data = Uri.parse("package:" + context.packageName) }
-        context.startActivity(i)
-    }
+    if ("location_always" in keys) PermRow("位置情報を常に許可", "アプリを閉じたあとも「家に着いたら」（場所・Wi-Fi名）を見るために必要", "開いた画面で「権限」→「位置情報」→「常に許可」を選んでね", compact = compact) { open("location_always") }
+    if ("wifi" in keys) PermRow("位置情報", "家のWi-Fi名を見分けるために必要。ないとWi-Fi名の自動化は動きません", "「正確な位置情報」を有効にしてください", compact = compact) { open("wifi") }
+    if ("location_service" in keys) PermRow("端末の位置情報をオン", "オフのあいだはWi-Fi名が読めず、Wi-Fi名の自動化は動きません", "開いた画面で「位置情報を使用」をオンにしてね", compact = compact) { open("location_service") }
     if ("bt" in keys) PermRow("Bluetooth", "「Bluetooth」きっかけに必要", "「近くのデバイス」を許可してね", compact = compact) { askBt() }
     if ("notiflisten" in keys) PermRow("通知へのアクセス", "「通知が来たら」に必要", "開いた一覧で『きっかけ』をオンにしてね", compact = compact) { open("notiflisten") }
     if ("calendar" in keys) PermRow("カレンダー", "「予定を追加」に必要", "「カレンダー」を許可してね", compact = compact) { askCalendar() }
