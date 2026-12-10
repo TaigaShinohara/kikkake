@@ -407,6 +407,13 @@ private fun TriggerDetailEditor(
             }
             TriggerType.WIFI_CONNECTED -> {
                 OutlinedTextField(value = param, onValueChange = onParam, label = { Text("家のWi-Fi名（空なら、どのWi-Fiでも）") }, modifier = Modifier.fillMaxWidth(), singleLine = true, shape = RoundedCornerShape(24.dp), colors = OutlinedTextFieldDefaults.colors(focusedContainerColor = Palette.InputFace, unfocusedContainerColor = Palette.InputFace, focusedBorderColor = Palette.Pink, unfocusedBorderColor = Palette.Line, focusedLabelColor = Palette.InkSoft, unfocusedLabelColor = Palette.InkSoft, focusedTextColor = Palette.Ink, unfocusedTextColor = Palette.Ink))
+                // 今つながっている Wi-Fi 名を候補に出す（読めるときだけ）。家で設定するなら打たずに済む
+                val currentWifi = remember { Engine.currentWifiName(context) }
+                if (currentWifi != null) {
+                    if (!param.trim().equals(currentWifi, ignoreCase = true)) Chip("今のWi-Fi：$currentWifi", false, Palette.Pink, onClick = { onParam(currentWifi) })
+                } else if (!Engine.hasLocationPermission(context)) {
+                    Text("名前で見分けるには「正確な位置情報」の許可が要ります。保存後の案内で許可できます（空のままなら今でも動きます）", color = Palette.InkSoft, fontSize = 13.sp)
+                }
                 Text("Wi-Fiそのものにつながったときに動きます。ネットの本線がモバイルのままでも見ます。", color = Palette.InkSoft, fontSize = 13.sp)
                 Text("バックグラウンド監視が必要です", color = Palette.InkSoft, fontSize = 13.sp)
             }

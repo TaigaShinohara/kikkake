@@ -311,4 +311,34 @@ class LogicTest {
         assertEquals("あと1つだけ", permGuideTitle(1))
         assertEquals("あと3つ", permGuideTitle(3))
     }
+    // Android 12 以降で FLAG_INCLUDE_LOCATION_INFO なし・許可不足だと SSID が伏せられる。伏せられた名前では照合しない
+    @Test fun wifiSsid_redactedAndReadable() {
+        assertNull(Logic.cleanSsid(null))
+        assertNull(Logic.cleanSsid("<unknown ssid>"))
+        assertNull(Logic.cleanSsid("\"<unknown ssid>\""))
+        assertNull(Logic.cleanSsid("\"\""))
+        assertEquals("MyHome", Logic.cleanSsid("\"MyHome\""))
+        assertEquals("My \"Home\"", Logic.cleanSsid("\"My \"Home\"\""))
+        assertTrue(Logic.wifiNameMatches("myhome", "\"MyHome\""))
+        assertFalse(Logic.wifiNameMatches("MyHome", "<unknown ssid>"))
+        assertFalse(Logic.wifiNameMatches("MyHome", "\"Cafe\""))
+        // 名前が空なら、伏せられていても動く（どのWi-Fiでも）
+        assertTrue(Logic.wifiNameMatches("", "<unknown ssid>"))
+    }
+
+    @Test fun missingPermKeys_namedWifi() {
+        val all = Engine.PermState(notif = true, dnd = true, write = true, exact = true, usage = true, location = true, calendar = true, bt = true, notiflisten = true)
+        val named = Macro(1, "帰宅", TriggerType.WIFI_CONNECTED, "MyHome", listOf(ActionItem(ActionType.VIBRATE)))
+        val any = named.copy(triggerParam = "")
+        assertTrue(Logic.needsWifiName(named)); assertFalse(Logic.needsWifiName(any))
+        assertTrue(missingPermKeys(listOf(named), all).isEmpty())
+        // 名前なしは SSID を読まないので位置情報は要らない
+        assertTrue(missingPermKeys(listOf(any), all.copy(location = false, locationAlways = false, locationOn = false)).isEmpty())
+        assertEquals(setOf("location_always"), missingPermKeys(listOf(named), all.copy(locationAlways = false)))
+        assertEquals(setOf("location_service"), missingPermKeys(listOf(named), all.copy(locationOn = false)))
+        assertEquals(setOf("wifi", "location_always"), missingPermKeys(listOf(named), all.copy(location = false, locationAlways = false)))
+        // 場所の自動化と一緒なら、位置情報の行は1つにまとめる
+        val place = Macro(2, "家", TriggerType.LOCATION, "arrive@1,2", listOf(ActionItem(ActionType.VIBRATE)))
+        assertEquals(setOf("location", "location_always"), missingPermKeys(listOf(named, place), all.copy(location = false, locationAlways = false)))
+    }
 }
