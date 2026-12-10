@@ -19,7 +19,8 @@ import kotlinx.coroutines.withContext
 // WorkManager の優先実行は枠を使い切ると通常の後回しに落ち、省電力中は大きく遅れる。
 // Android 12 以降でも、正確なアラームとジオフェンスの知らせは裏から前面サービスを始めてよい例外に当たる。
 // 開始を断られた時だけ、従来どおり Worker に渡す。
-// Android 14 以降は種類を shortService（約3分）にする。追加の申告が要らず、ほとんどの自動化は数秒で終わる。
+// Android 14 以降は種類を shortService（約3分）にする。追加の権限が要らず、ほとんどの自動化は数秒で終わる
+// （Play Console の前面サービス申告には、この種類と用途を書き足す。docs/PLAY_POLICY_RISK_2026-12.md）。
 // 3分を超える分（長い読み上げや5分の待ちなど）は、前面を外したあとも続きを実行する
 class MacroRunService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
