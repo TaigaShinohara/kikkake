@@ -359,4 +359,19 @@ class StateStore(context: Context) {
     var screenTimeoutPrev: Int
         get() = prefs.getInt("screenTimeoutPrev", -1)
         set(v) = prefs.edit().putInt("screenTimeoutPrev", v).apply()
+    // 画面を消さないにしたとき、端末に実際に入った値（端末が丸めた場合も戻せるように）
+    var screenTimeoutApplied: Int
+        get() = prefs.getInt("screenTimeoutApplied", -1)
+        set(v) = prefs.edit().putInt("screenTimeoutApplied", v).apply()
+    // 明るさを下げる前の自動調整モード。-1 は未保存（古い版で保存した値だけがある場合も含む）
+    var brightnessModePrev: Int
+        get() = prefs.getInt("brightnessModePrev", -1)
+        set(v) = prefs.edit().putInt("brightnessModePrev", v).apply()
+    // 自分で集中モードを切り替えた時刻と向き。集中モードのきっかけの自己ループ防止に使う
+    var dndSelfSetAt: Long
+        get() = prefs.getLong("dndSelfSetAt", 0L)
+        set(v) = prefs.edit().putLong("dndSelfSetAt", v).apply()
+    var dndSelfSetOn: Boolean
+        get() = prefs.getBoolean("dndSelfSetOn", false)
+        set(v) = prefs.edit().putBoolean("dndSelfSetOn", v).apply()
 }
