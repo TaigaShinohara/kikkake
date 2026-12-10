@@ -344,6 +344,48 @@ object Logic {
     // 9分の実行枠に収まらない待ちは、その場で眠らずアラームで続きを起こす
     fun waitUsesAlarm(param: String): Boolean = waitSeconds(param) > 8 * 60
 
+    // 場所きっかけの半径（m）。ジオフェンスと位置更新の確認で同じ値を使う
+    const val PLACE_RADIUS_M = 200f
+
+    // "arrive@35.6,139.7" / "leave@35.6,139.7@名前" から地点を読む。壊れていれば null
+    fun placePoint(param: String): Pair<Double, Double>? {
+        val coordinates = param.substringAfter("@", "").substringBefore("@").split(",")
+        val lat = coordinates.getOrNull(0)?.trim()?.toDoubleOrNull()?.takeIf { it in -90.0..90.0 } ?: return null
+        val lng = coordinates.getOrNull(1)?.trim()?.toDoubleOrNull()?.takeIf { it in -180.0..180.0 } ?: return null
+        return lat to lng
+    }
+
+    // 内外の記録とジオフェンスの識別子に使う鍵。場所を変えたら別の鍵になる
+    fun placeKey(id: Long, param: String): String = "$id:${param.hashCode()}"
+
+    // 位置の誤差を含めて内外を決める。どちらとも言えない時は前回の判定を保つ（前回も無ければ null）
+    fun placeInside(distance: Float, accuracy: Float, before: Boolean?, radius: Float = PLACE_RADIUS_M): Boolean? = when {
+        distance + accuracy <= radius -> true
+        distance - accuracy > radius -> false
+        else -> before
+    }
+
+    // 内外が変わり、その向きが「着いたら／離れたら」に合う時だけ動かす。
+    // 位置の見張りを始めた直後の最初の観測（前回不明）は、そこにいただけなので動かさない。
+    // ジオフェンスの出入りの知らせは、端末が実際の出入りを見たものなので前回不明でも動かす
+    fun placeFires(before: Boolean?, inside: Boolean, leave: Boolean, confirmedTransition: Boolean = false): Boolean {
+        if (before == inside) return false
+        if (before == null && !confirmedTransition) return false
+        return leave != inside
+    }
+
+    fun parsePlaceState(raw: String): Map<String, Boolean> = raw.split(",")
+        .filter { "=" in it }
+        .associate { it.substringBefore("=") to (it.substringAfter("=") == "1") }
+
+    fun formatPlaceState(state: Map<String, Boolean>): String =
+        state.entries.joinToString(",") { "${it.key}=${if (it.value) 1 else 0}" }
+
+    // 位置更新の間隔。ジオフェンスが端末側で出入りを見張れる時は、取りこぼしの確認用に間をあけて電池を守る。
+    // 見張れない端末（Google Play 開発者サービスなし）では、位置更新だけが頼りなので間を詰める
+    fun placeUpdateIntervalMs(fencesAvailable: Boolean): Long = if (fencesAvailable) 15 * 60_000L else 5 * 60_000L
+    fun placeUpdateDistanceM(fencesAvailable: Boolean): Float = if (fencesAvailable) 100f else 50f
+
     fun constraintOk(type: ConstraintType, dayOfWeek: Int, hour: Int): Boolean = when (type) {
         ConstraintType.NONE -> true
         ConstraintType.WEEKDAY -> dayOfWeek in 2..6

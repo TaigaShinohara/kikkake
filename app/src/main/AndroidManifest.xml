@@ -45,6 +45,11 @@
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="User-enabled monitoring for charging, headphones, Wi-Fi, battery, location, app transitions, power-save, airplane mode and focus mode that trigger saved automations" />
         </service>
+        <!-- 時刻・ジオフェンスの知らせからその場で自動化を動かす（Android 14 以降は約3分の短い前面サービス） -->
+        <service android:name=".MacroRunService"
+            android:exported="false"
+            android:foregroundServiceType="shortService" />
+        <receiver android:name=".GeofenceReceiver" android:exported="false" />
         <receiver android:name=".BluetoothReceiver" android:exported="false">
             <intent-filter><action android:name="android.bluetooth.device.action.ACL_CONNECTED" /></intent-filter>
         </receiver>

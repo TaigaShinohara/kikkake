@@ -227,7 +227,7 @@ class AutomationRegressionTest {
     }
 
     @Test
-    fun resumeAlarmHandsTheRestToAWorkerInsteadOfRunningInTheReceiver() {
+    fun resumeAlarmHandsTheRestToTheRunServiceInsteadOfRunningInTheReceiver() {
         val macro = Macro(22, "続き", TriggerType.TIME, "13:00", listOf(
             ActionItem(ActionType.WAIT, "20分"),
             ActionItem(ActionType.NOTIFICATION, "起きたよ")
@@ -242,8 +242,12 @@ class AutomationRegressionTest {
             .putExtra(Engine.EXTRA_RESUME, true)
             .putExtra(Engine.EXTRA_RESUME_INDEX, 1)
             .putExtra("identity", macro.executionIdentity()))
-        assertEquals(before + 1, workCount())
-        // 受信側では実行しない（実行は Worker）
+        // 続きは前面サービスにその場で渡す（断られた時だけ Worker）
+        val started = shadowOf(app).nextStartedService
+        assertEquals(MacroRunService::class.java.name, started?.component?.className)
+        assertEquals(1, started?.getIntExtra(Engine.EXTRA_RESUME_INDEX, -1))
+        assertEquals(before, workCount())
+        // 受信側では実行しない
         val text = shadowOf(app.getSystemService(NotificationManager::class.java)).allNotifications
             .mapNotNull { it.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString() }
         assertFalse(text.any { it.contains("起きたよ") })
@@ -262,6 +266,7 @@ class AutomationRegressionTest {
             .putExtra(Engine.EXTRA_RESUME, true)
             .putExtra("identity", "stale"))
         assertEquals(before, workCount())
+        assertNull(shadowOf(app).nextStartedService)
     }
 
     @Test
