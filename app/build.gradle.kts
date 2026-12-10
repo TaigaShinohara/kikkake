@@ -1,8 +1,35 @@
+import java.security.KeyStore
+import java.security.MessageDigest
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
 }
+// 署名：kikkake 専用鍵（1Password「kikkake / Android署名 / 現役」）。鍵が無い・指紋が違うときはビルドを止める。
+// CI（単体テストのみ）は鍵を持たないため、CI=true のときだけ鍵なしを許す（その場合は署名設定を付けない）
+val keyRoot = rootProject.projectDir
+val keystoreFile = keyRoot.resolve(".local/kikkake.keystore")
+val propsFile = keyRoot.resolve(".local/signing.properties")
+val hasSigningKey = keystoreFile.isFile && propsFile.isFile
+if (!hasSigningKey && System.getenv("CI") != "true") {
+    throw GradleException("Refusing to build: signing key not found. Restore it from 1Password.")
+}
+val signingProps = Properties().apply { if (hasSigningKey) propsFile.inputStream().use { load(it) } }
+val expectedCertSha256 = "6f8a01f39c5696c348a2773c6bb00d4fa4e69fb09ce0516c8a1d9a1b0ac08278"
+if (hasSigningKey) {
+    val actualCertSha256 = KeyStore.getInstance("PKCS12").run {
+        keystoreFile.inputStream().use { load(it, signingProps.getProperty("storePassword").toCharArray()) }
+        val cert = getCertificate(signingProps.getProperty("keyAlias"))
+            ?: throw GradleException("Refusing to build: signing key alias not found.")
+        MessageDigest.getInstance("SHA-256").digest(cert.encoded).joinToString("") { "%02x".format(it) }
+    }
+    if (actualCertSha256 != expectedCertSha256) {
+        throw GradleException("Refusing to build: signing certificate is $actualCertSha256, expected $expectedCertSha256.")
+    }
+}
+
 android {
     namespace = "com.taigashinohara.kikkake"
     compileSdk = 36
@@ -15,29 +42,23 @@ android {
         versionName = "2.17.1"
     }
     signingConfigs {
-        val ksFile = rootProject.file(".local/kikkake-debug.jks")
-        // Secrets live in .env (gitignored): KIKKAKE_KEYSTORE_PASSWORD=<password>
-        val envPass = rootProject.file(".env").takeIf { it.exists() }?.readLines()
-            ?.firstOrNull { it.startsWith("KIKKAKE_KEYSTORE_PASSWORD=") }
-            ?.substringAfter("=")?.trim()?.takeIf { it.isNotBlank() }
-        val ksPass = envPass ?: rootProject.file(".local/keystore-password.txt").takeIf { it.exists() }?.readText()?.trim()
-        if (ksFile.exists() && !ksPass.isNullOrBlank()) {
-            create("stable") {
-                storeFile = ksFile
-                storePassword = ksPass
-                keyAlias = "kikkake"
-                keyPassword = ksPass
+        if (hasSigningKey) {
+            create("persistent") {
+                storeFile = keystoreFile
+                storePassword = signingProps.getProperty("storePassword")
+                keyAlias = signingProps.getProperty("keyAlias")
+                keyPassword = signingProps.getProperty("keyPassword")
             }
         }
     }
     buildTypes {
-        debug { signingConfigs.findByName("stable")?.let { signingConfig = it } }
+        debug { if (hasSigningKey) signingConfig = signingConfigs.getByName("persistent") }
         release {
             // 端末AI（ML Kit GenAI）の組み込みガイドの最重要ルール：R8 を明示 OFF。
             // ON だと GenAI のクラスが変換され、実機で生成だけが静かに失敗する（v2.15.1 の ON は誤りだった）
             isMinifyEnabled = false
             isShrinkResources = false
-            signingConfigs.findByName("stable")?.let { signingConfig = it }
+            if (hasSigningKey) signingConfig = signingConfigs.getByName("persistent")
         }
     }
     compileOptions {
