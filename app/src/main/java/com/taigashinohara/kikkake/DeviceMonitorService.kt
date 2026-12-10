@@ -20,6 +20,7 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.net.wifi.WifiInfo
+import android.net.wifi.WifiManager
 import android.os.BatteryManager
 import android.os.Build
 import android.os.Handler
@@ -49,6 +50,8 @@ class DeviceMonitorService : Service() {
     private val locations by lazy { getSystemService(LocationManager::class.java) }
     private var registered = false
     private var locationRegistered = false
+    // いま位置情報型の前面サービスとして動いているか。動いていれば「使用中のみ許可」でも裏で Wi-Fi 名を読める
+    private var locationForeground = false
     private var lastLocationNanos = -1L
     private var previousPower: Boolean? = null
     private var previousHeadset: Boolean? = null
@@ -79,15 +82,22 @@ class DeviceMonitorService : Service() {
         }
     }
 
-    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+    // Android 12 以降は FLAG_INCLUDE_LOCATION_INFO を付けて登録しないと、権限があっても SSID が
+    // "<unknown ssid>" に伏せられる。付けた場合はシステムが位置情報の許可と位置情報スイッチを確かめる
+    private val networkCallback = if (Build.VERSION.SDK_INT >= 31) WifiCallback(ConnectivityManager.NetworkCallback.FLAG_INCLUDE_LOCATION_INFO) else WifiCallback()
+
+    private inner class WifiCallback : ConnectivityManager.NetworkCallback {
+        constructor() : super()
+        @androidx.annotation.RequiresApi(31) constructor(flags: Int) : super(flags)
+
         override fun onAvailable(network: Network) {
             noteWifi(network, null)
         }
 
         override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
             if (!capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) return
-            val info = if (Build.VERSION.SDK_INT >= 31) capabilities.transportInfo as? WifiInfo else null
-            noteWifi(network, cleanSsid(info?.ssid))
+            val ssid = if (Build.VERSION.SDK_INT >= 31) (capabilities.transportInfo as? WifiInfo)?.ssid else legacySsid()
+            noteWifi(network, Logic.cleanSsid(ssid))
         }
 
         override fun onLost(network: Network) {
@@ -129,15 +139,19 @@ class DeviceMonitorService : Service() {
             return START_NOT_STICKY
         }
         val foreground = intent?.getBooleanExtra(FROM_FOREGROUND, false) == true
-        val tryLocation = active.any { it.trigger == TriggerType.LOCATION } &&
-            Engine.hasLocationPermission(this) && (foreground || locationRegistered || hasBackgroundLocation())
+        val wantsPlace = active.any { it.trigger == TriggerType.LOCATION }
+        // 名前つき Wi-Fi も SSID を読むために位置情報が要る。「常に許可」がなくても、画面から始めた
+        // 位置情報型の前面サービスなら裏でも読めるので、場所と同じ条件で位置情報型を試す
+        val tryLocation = (wantsPlace || active.any(Logic::needsWifiName)) &&
+            Engine.hasLocationPermission(this) && (foreground || locationForeground || hasBackgroundLocation())
         val locationAllowed = startMonitoringNotification(tryLocation)
+        locationForeground = locationAllowed
         if (!registered) startSignals()
-        if (locationAllowed && !locationRegistered && Engine.hasLocationPermission(this)) {
+        if (wantsPlace && locationAllowed && !locationRegistered && Engine.hasLocationPermission(this)) {
             Engine.resetLocationObservation(this)
             lastLocationNanos = -1L
             startLocationUpdates()
-        } else if (!locationAllowed && locationRegistered) {
+        } else if ((!locationAllowed || !wantsPlace) && locationRegistered) {
             locations.removeUpdates(locationListener)
             locationRegistered = false
         }
@@ -181,12 +195,11 @@ class DeviceMonitorService : Service() {
         manager.createNotificationChannel(NotificationChannel(CHANNEL, "端末の変化を監視", NotificationManager.IMPORTANCE_LOW))
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
         val stop = PendingIntent.getService(this, 0, Intent(this, DeviceMonitorService::class.java).setAction(STOP), PendingIntent.FLAG_IMMUTABLE)
-        val wantsPlace = MacroStore(this).load().any { it.enabled && it.trigger == TriggerType.LOCATION }
-        val blind = wantsPlace && Build.VERSION.SDK_INT >= 29 && !hasBackgroundLocation()
-        val notification = NotificationCompat.Builder(this, CHANNEL)
+        val needsLocation = MacroStore(this).load().any { it.enabled && (it.trigger == TriggerType.LOCATION || Logic.needsWifiName(it)) }
+        fun notification(blind: Boolean) = NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(android.R.drawable.ic_dialog_info)
             .setContentTitle(if (blind) "位置情報は見ていません" else "きっかけが端末の変化を監視しています")
-            .setContentText(if (blind) "場所の自動化には「常に許可」が必要です" else null)
+            .setContentText(if (blind) "場所やWi-Fi名の自動化には「常に許可」が必要です" else null)
             .setContentIntent(open)
             .setOngoing(true)
             .addAction(0, "監視を停止", stop)
@@ -194,13 +207,15 @@ class DeviceMonitorService : Service() {
         val baseType = if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0
         if (withLocation && Build.VERSION.SDK_INT >= 29) {
             try {
-                ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, baseType or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION)
+                // 位置情報型で動けているあいだは、「使用中のみ許可」でも場所と Wi-Fi 名を見られる
+                ServiceCompat.startForeground(this, NOTIFICATION_ID, notification(blind = false), baseType or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION)
                 return true
             } catch (_: SecurityException) {
                 // バックグラウンドからは位置情報の許可が不足することがある
             }
         }
-        ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, baseType)
+        val blind = needsLocation && Build.VERSION.SDK_INT >= 29 && !hasBackgroundLocation()
+        ServiceCompat.startForeground(this, NOTIFICATION_ID, notification(blind), baseType)
         return withLocation && Build.VERSION.SDK_INT < 29
     }
 
@@ -230,10 +245,12 @@ class DeviceMonitorService : Service() {
         Engine.checkStateEdges(this)
     }
 
-    private fun cleanSsid(raw: String?): String? {
-        val name = raw?.trim()?.trim('"') ?: return null
-        if (name.isEmpty() || name.equals("<unknown ssid>", ignoreCase = true)) return null
-        return name
+    // Android 11 以下は NetworkCapabilities に WifiInfo が載らないので、WifiManager から読む
+    private fun legacySsid(): String? = try {
+        @Suppress("DEPRECATION")
+        applicationContext.getSystemService(WifiManager::class.java)?.connectionInfo?.ssid
+    } catch (_: SecurityException) {
+        null
     }
 
     // 既定の回線がモバイルでも、Wi-Fiにつながっていれば見る。名前が空の自動化は、どのWi-Fiでも動く
