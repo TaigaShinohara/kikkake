@@ -36,7 +36,7 @@ enum class ActionType(val icon: String, val label: String, val detail: String, v
     VOLUME_DOWN("🔉", "音量を下げる", "メディアの音量", "音"),
     SILENT("🔕", "マナーモード", "", "音"),
     SILENT_OFF("🔔", "マナーモードを解除", "", "音"),
-    DND_ON("😴", "おやすみモード", "通知をぜんぶ止める", "音"),
+    DND_ON("😴", "おやすみモード", "通知を止める。アラームは鳴る", "音"),
     DND_OFF("🌅", "おやすみモードを解除", "止めた通知を元に戻す", "音"),
     BRIGHTNESS_DOWN("🌙", "明るさを下げる", "", "画面・ライト"),
     BRIGHTNESS_UP("☀️", "明るさを戻す", "", "画面・ライト"),
@@ -44,7 +44,7 @@ enum class ActionType(val icon: String, val label: String, val detail: String, v
     ROTATE_OFF("📐", "画面回転を固定", "", "設定を変える"),
     ROTATE_ON("🔄", "画面回転を自動に", "", "設定を変える"),
     SCREEN_KEEP("💡", "画面を消さない", "自動消灯オフ／戻す（切替）", "設定を変える"),
-    WALLPAPER("🖼️", "壁紙を変える", "単色から選ぶ", "設定を変える"),
+    WALLPAPER("🖼️", "壁紙を変える", "ホーム画面を単色に", "設定を変える"),
     WIFI_PANEL("🌐", "Wi-Fi設定を開く", "", "設定を変える"),
     BT_SETTINGS("🔷", "Bluetooth設定を開く", "", "設定を変える"),
     OPEN_URL("🔗", "URLを開く", "", "送る・開く"),
@@ -92,7 +92,7 @@ internal val ActionType.needsRunNotification: Boolean
 
 internal val ActionType.needsActivationConfirmation: Boolean
     get() = this == ActionType.COMMAND_RUN || this == ActionType.JS_RUN || this == ActionType.WEB_REQUEST ||
-        this == ActionType.WEATHER_NOTIFY
+        this == ActionType.WEATHER_NOTIFY || this == ActionType.WALLPAPER
 
 internal fun List<ActionItem>.moved(from: Int, to: Int): List<ActionItem> =
     toMutableList().apply { add(to, removeAt(from)) }
