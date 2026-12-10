@@ -150,21 +150,11 @@ object Engine {
         }
     }
 
-    // 画面から現在地を使うとき用。直近の記録がなければ、いまの位置を1回だけ取りに行く
-    fun currentLatLng(context: Context, onResult: (Pair<Double, Double>?) -> Unit) {
-        lastKnownLatLng(context)?.let { return onResult(it) }
-        if (!hasLocationPermission(context)) return onResult(null)
-        try {
-            val lm = context.getSystemService(android.location.LocationManager::class.java)
-            val enabled = lm.getProviders(true)
-            val provider = listOf("fused", "network", "gps").firstOrNull { it in enabled } ?: return onResult(null)
-            androidx.core.location.LocationManagerCompat.getCurrentLocation(
-                lm, provider, null as android.os.CancellationSignal?, ContextCompat.getMainExecutor(context)
-            ) { location: android.location.Location? -> onResult(location?.let { it.latitude to it.longitude }) }
-        } catch (_: SecurityException) {
-            onResult(null)
-        }
-    }
+    // 画面から現在地を使うとき用。直近の記録がなければ、いまの位置を1回だけ測る。
+    // 裏と同じく低電力の測位と GPS に同時に頼み、20秒で打ち切る（fused だけだと Wi-Fi・基地局で測れない場所で
+    // 答えが返らず、押しても何も起きないように見えた）
+    suspend fun currentLatLng(context: Context): Pair<Double, Double>? =
+        lastKnownLatLng(context) ?: locationProbe(context.applicationContext, LOCATION_PROBE_TIMEOUT_MS)
 
     const val LOCATION_PROBE_TIMEOUT_MS = 20_000L
 
