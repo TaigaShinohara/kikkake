@@ -171,26 +171,42 @@ object Engine {
     // 裏からでもその場で1回測る。テストでは差し替える
     internal var locationProbe: suspend (Context, Long) -> Pair<Double, Double>? = { context, timeoutMs -> measureLatLngOnce(context, timeoutMs) }
 
-    // 位置を1回だけ測り、時間内に取れなければ null。測位の要求は時間切れで取り消す
+    // 位置を1回だけ測り、時間内に取れなければ null。低電力の測位と GPS に同時に頼み、先に返った方を使う
+    // （Logic.probeProviders）。決まった時点と時間切れで、残りの測位の要求は取り消す
     suspend fun measureLatLngOnce(context: Context, timeoutMs: Long): Pair<Double, Double>? {
         if (!hasLocationPermission(context)) return null
         val lm = context.getSystemService(android.location.LocationManager::class.java) ?: return null
         val enabled = runCatching { lm.getProviders(true) }.getOrDefault(emptyList())
-        val provider = listOf("fused", "network", "gps").firstOrNull { it in enabled } ?: return null
+        val providers = Logic.probeProviders(enabled)
+        if (providers.isEmpty()) return null
         return withTimeoutOrNull(timeoutMs) {
             suspendCancellableCoroutine { cont ->
-                val signal = android.os.CancellationSignal()
-                cont.invokeOnCancellation { signal.cancel() }
-                try {
-                    androidx.core.location.LocationManagerCompat.getCurrentLocation(
-                        lm, provider, signal, java.util.concurrent.Executor { it.run() }
-                    ) { location: android.location.Location? ->
-                        if (cont.isActive) cont.resume(location?.let { it.latitude to it.longitude })
+                val signals = providers.map { android.os.CancellationSignal() }
+                fun cancelAll() = signals.forEach { runCatching { it.cancel() } }
+                cont.invokeOnCancellation { cancelAll() }
+                // 結果は別々のスレッドから届くので、最初の1回だけ返す
+                val done = java.util.concurrent.atomic.AtomicBoolean(false)
+                val pending = java.util.concurrent.atomic.AtomicInteger(providers.size)
+                val onResult = { location: android.location.Location? ->
+                    if (location != null) {
+                        if (done.compareAndSet(false, true)) {
+                            cancelAll()
+                            cont.resume(location.latitude to location.longitude)
+                        }
+                    } else if (pending.decrementAndGet() == 0 && done.compareAndSet(false, true)) {
+                        cont.resume(null)
                     }
-                } catch (_: SecurityException) {
-                    if (cont.isActive) cont.resume(null)
-                } catch (_: IllegalArgumentException) {
-                    if (cont.isActive) cont.resume(null)
+                }
+                providers.forEachIndexed { i, provider ->
+                    try {
+                        androidx.core.location.LocationManagerCompat.getCurrentLocation(
+                            lm, provider, signals[i], java.util.concurrent.Executor { it.run() }
+                        ) { location: android.location.Location? -> onResult(location) }
+                    } catch (_: SecurityException) {
+                        onResult(null)
+                    } catch (_: IllegalArgumentException) {
+                        onResult(null)
+                    }
                 }
             }
         }
