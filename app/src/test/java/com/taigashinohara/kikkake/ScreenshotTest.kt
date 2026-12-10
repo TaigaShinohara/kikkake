@@ -1,6 +1,8 @@
 package com.taigashinohara.kikkake
 
+import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.unit.dp
 import com.github.takahirom.roborazzi.captureRoboImage
 import java.io.File
 import org.junit.Test
@@ -56,6 +58,23 @@ class ScreenshotTest {
     @Test
     fun wizard_step3_batteryConstraint() {
         shot("wizard_step3.png") { WizardStepForTest(3, TriggerType.TIME.name, "22:00", ConstraintType.BATTERY_ABOVE.name) }
+    }
+
+    @Test
+    fun wizard_step1_bluetoothWithoutPermission() {
+        // 許可が無いときは、その場で「許可して機器を出す」を出す（権限の見直し）
+        shot("wizard_step1_bt.png") { WizardStepForTest(1, TriggerType.BLUETOOTH.name, "", ConstraintType.NONE.name) }
+    }
+
+    @Test
+    fun permRows_runtimeAndSpecial() {
+        val macro = Macro(1L, "テスト", TriggerType.BLUETOOTH, "", listOf(ActionItem(ActionType.CALENDAR_ADD, "予定"), ActionItem(ActionType.DND_ON)))
+        shot("perm_rows.png") {
+            androidx.compose.foundation.layout.Column(
+                androidx.compose.ui.Modifier.padding(16.dp),
+                verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(16.dp)
+            ) { MissingPermRows(listOf(macro), 0) }
+        }
     }
 
     @Test

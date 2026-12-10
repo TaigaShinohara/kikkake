@@ -89,6 +89,20 @@ object Engine {
         return ContextCompat.checkSelfPermission(context, android.Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
     }
 
+    // ペアリング済みの機器（名前, アドレス）。Android 12 以降は「近くのデバイス」の許可が無ければ空。
+    // 許可の確認をこの関数の中で明示する（lint MissingPermission の正しい直し方。try/catch だけでは足りない）
+    fun bondedBluetoothDevices(context: Context): List<Pair<String, String>> {
+        if (Build.VERSION.SDK_INT >= 31 &&
+            ContextCompat.checkSelfPermission(context, android.Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED
+        ) return emptyList()
+        return try {
+            val adapter = context.getSystemService(android.bluetooth.BluetoothManager::class.java)?.adapter
+            adapter?.bondedDevices?.map { (it.name ?: "機器") to it.address } ?: emptyList()
+        } catch (_: SecurityException) {
+            emptyList()
+        }
+    }
+
     fun isNotificationListenerEnabled(context: Context): Boolean =
         androidx.core.app.NotificationManagerCompat.getEnabledListenerPackages(context).contains(context.packageName)
 
@@ -335,7 +349,7 @@ object Engine {
                 "${CalendarContract.Calendars.VISIBLE} = 1", null, null
             )?.use { it.moveToFirst() } ?: false
             if (!hasCalendar) return null
-            resolver.query(
+            val cursor = resolver.query(
                 uri,
                 arrayOf(
                     CalendarContract.Instances.BEGIN, CalendarContract.Instances.END, CalendarContract.Instances.EVENT_ID,
@@ -343,7 +357,9 @@ object Engine {
                 ),
                 "${CalendarContract.Calendars.VISIBLE} = 1 AND ${CalendarContract.Instances.STATUS} != ?",
                 arrayOf(CalendarContract.Events.STATUS_CANCELED.toString()), null
-            )?.use { cursor ->
+            ) ?: return null
+            // lint（Recycle）が use の中の入れ子の問い合わせを追えないため、明示的に finally で閉じる
+            try {
                 val attendeeByEvent = mutableMapOf<Long, Boolean>()
                 buildList {
                     while (cursor.moveToNext()) {
@@ -364,6 +380,8 @@ object Engine {
                         add(DayEventSpan(cursor.getLong(0), cursor.getLong(1), hasOtherAttendee))
                     }
                 }
+            } finally {
+                cursor.close()
             }
         } catch (_: RuntimeException) {
             null

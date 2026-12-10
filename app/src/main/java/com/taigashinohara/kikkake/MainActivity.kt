@@ -499,12 +499,14 @@ private fun KikkakeScreens(snackbarHost: SnackbarHostState) {
         onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
     }
 
-    // 通知許可は、最初の自動化ができてから頼む（UX-15）
+    // 通知許可は、最初の自動化ができてから頼む（UX-15）。
+    // 保存直後の許可案内（permGuide）が出ている間は待ち、閉じてから窓を出す（2つが重ならないように）
+    var permGuide by remember { mutableStateOf<Macro?>(null) }
     val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { resumeTick++ }
     var askedForNotifications by rememberSaveable { mutableStateOf(false) }
-    LaunchedEffect(screen, macros, monitoringEnabled) {
+    LaunchedEffect(screen, macros, monitoringEnabled, permGuide) {
         val needsNotifications = monitoringEnabled || macros.any { m -> m.enabled && m.actions.any { it.type.needsRunNotification } }
-        if ((screen == "home" || screen == "customize") && needsNotifications && !askedForNotifications &&
+        if ((screen == "home" || screen == "customize") && needsNotifications && !askedForNotifications && permGuide == null &&
             Build.VERSION.SDK_INT >= 33 && !Engine.hasNotificationPermission(context)) {
             askedForNotifications = true
             permLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
@@ -512,12 +514,13 @@ private fun KikkakeScreens(snackbarHost: SnackbarHostState) {
     }
 
     val wizard = rememberSaveable(saver = WizardState.Saver) { WizardState() }
-    var permGuide by remember { mutableStateOf<Macro?>(null) }
     var showExportConfirm by remember { mutableStateOf(false) }
     fun exportKinds() = exportSensitiveKinds(macros)
     fun shareExport() {
         val send = Intent(Intent.ACTION_SEND).apply { type = "text/plain"; putExtra(Intent.EXTRA_TEXT, exportJson(macros)) }
-        context.startActivity(Intent.createChooser(send, "自動化を書き出す"))
+        if (PermNav.openFirst(listOf(Intent.createChooser(send, "自動化を書き出す"))) { context.startActivity(it) } < 0) {
+            scope.launch { snackbarHost.showSnackbar("書き出し先のアプリが見つかりませんでした") }
+        }
     }
     var showImport by remember { mutableStateOf(false) }
     var confirmEnable by remember { mutableStateOf<Macro?>(null) }
@@ -526,6 +529,15 @@ private fun KikkakeScreens(snackbarHost: SnackbarHostState) {
     var confirmWizard by remember { mutableStateOf<Macro?>(null) }
     var showAiSettings by remember { mutableStateOf(false) }
     var aiKeySet by remember { mutableStateOf(false) }
+
+    // 保存直後の許可案内。案内に通知の行があれば、それで通知を頼んだことにする（閉じた後にもう一度窓を出さない）
+    fun showPermGuideIfNeeded(m: Macro) {
+        if (!m.enabled) return
+        val keys = missingPermKeys(context, listOf(m))
+        if (keys.isEmpty()) return
+        if ("notif" in keys) askedForNotifications = true
+        permGuide = m
+    }
 
     fun afterMacroChange(id: Long) {
         Engine.syncAlarm(context, id)
@@ -574,7 +586,7 @@ private fun KikkakeScreens(snackbarHost: SnackbarHostState) {
         macros = all
         val m = created.single()
         afterMacroChange(m.id)
-        if (m.enabled && missingPermKeys(context, listOf(m)).isNotEmpty()) permGuide = m
+        showPermGuideIfNeeded(m)
         highlightId = m.id
         tryNowId = m.id
         scope.launch {
@@ -587,7 +599,7 @@ private fun KikkakeScreens(snackbarHost: SnackbarHostState) {
         if (wizard.editingId > 0 && macros.any { it.id == wizard.editingId }) {
             macros = store.update { list -> list.map { if (it.id == wizard.editingId) draft else it } }
             afterMacroChange(wizard.editingId)
-            if (draft.enabled && missingPermKeys(context, listOf(draft)).isNotEmpty()) permGuide = draft
+            showPermGuideIfNeeded(draft)
             scope.launch { snackbarHost.showSnackbar("直したよ") }
         } else {
             addMacro(draft, "作れたよ！「${draft.name}」")
@@ -684,7 +696,7 @@ private fun KikkakeScreens(snackbarHost: SnackbarHostState) {
     val (riskMacro, riskTitle, riskButton, onRiskConfirm) = when {
         confirmEnable != null -> ActionConfirmation(confirmEnable, "自動化をオンにしますか？", "オンにする") { macro ->
             setMacroEnabled(macro.id, true)
-            if (missingPermKeys(context, listOf(macro)).isNotEmpty()) permGuide = macro
+            showPermGuideIfNeeded(macro.copy(enabled = true))
         }
         confirmTest != null -> ActionConfirmation(confirmTest, "この動作を試しますか？", "試す", ::runTest)
         confirmTemplate != null -> ActionConfirmation(confirmTemplate, "この自動化を追加しますか？", "追加する") { macro ->
@@ -741,6 +753,8 @@ private fun KikkakeScreens(snackbarHost: SnackbarHostState) {
         }
     }
 
+    // 「今日のおすすめ」のカレンダー読み取り。2回断られて窓が出なくなっても、設定画面から許可へ進める
+    val askCalendarRead = rememberPermissionRequester("calendar_read") { resumeTick++ }
     if (screen == "customize") {
         LaunchedEffect(stateStore) { aiKeySet = withContext(Dispatchers.IO) { stateStore.aiApiKey.isNotBlank() } }
         BackHandler { screen = "home" }
@@ -753,12 +767,13 @@ private fun KikkakeScreens(snackbarHost: SnackbarHostState) {
             onOpenImport = { showImport = true },
             monitoringEnabled = monitoringEnabled, monitoringRunning = monitoringRunning, onToggleMonitoring = { setMonitoring(it) },
             dayFeedEnabled = dayFeedEnabled,
-            dayFeedPermMissing = !Engine.hasCalendarReadPermission(context),
+            dayFeedPermMissing = remember(resumeTick) { !Engine.hasCalendarReadPermission(context) },
             onToggleDayFeed = { on ->
                 dayFeedEnabled = on
                 stateStore.dayFeedEnabled = on
-                if (on && !Engine.hasCalendarReadPermission(context)) permLauncher.launch(android.Manifest.permission.READ_CALENDAR)
-            }
+                if (on && !Engine.hasCalendarReadPermission(context)) askCalendarRead()
+            },
+            onRequestCalendar = askCalendarRead
         )
         return
     }
@@ -872,7 +887,7 @@ Box(Modifier.clip(RoundedCornerShape(999.dp)).background(tintBrush(Palette.SkyBg
                                         confirmEnable = m
                                     } else {
                                         setMacroEnabled(m.id, !m.enabled)
-                                        if (!m.enabled && missingPermKeys(context, listOf(m)).isNotEmpty()) permGuide = m
+                                        if (!m.enabled) showPermGuideIfNeeded(m.copy(enabled = true))
                                     }
                                 },
                                 onTest = { testWithConfirmation(m) },
@@ -971,6 +986,7 @@ private fun OnDeviceAiCard(store: StateStore) {
 fun CustomizeScreen(
     aiKeySet: Boolean, onBack: () -> Unit, onOpenAiSettings: () -> Unit, onExport: () -> Unit, onOpenImport: () -> Unit,
     dayFeedEnabled: Boolean = false, dayFeedPermMissing: Boolean = false, onToggleDayFeed: (Boolean) -> Unit = {},
+    onRequestCalendar: () -> Unit = {},
     monitoringEnabled: Boolean = false, monitoringRunning: Boolean = false, onToggleMonitoring: (Boolean) -> Unit = {},
     stateStore: StateStore? = null
 ) {
@@ -999,7 +1015,14 @@ Box(Modifier.clip(RoundedCornerShape(999.dp)).background(tintBrush(Palette.SkyBg
                         Switch(checked = dayFeedEnabled, onCheckedChange = { onToggleDayFeed(it) })
                     }
                     Text("ONにすると、その日の予定に合うテンプレがフィードの上に来ます。予定の時刻・件数・参加者の有無だけを端末内で使います。", color = Palette.InkSoft, fontSize = 13.sp, lineHeight = 21.sp)
-                    if (dayFeedEnabled && dayFeedPermMissing) Text("カレンダーを許可するまで、曜日と時間帯で選びます。", color = Palette.Orange, fontSize = 13.sp, lineHeight = 21.sp)
+                    if (dayFeedEnabled && dayFeedPermMissing) {
+                        Text("カレンダーを許可するまで、曜日と時間帯で選びます。", color = Palette.Orange, fontSize = 13.sp, lineHeight = 21.sp)
+                        TapTarget(onClick = onRequestCalendar, pressStyle = true) {
+                            Box(Modifier.clip(RoundedCornerShape(999.dp)).background(tintBrush(Palette.SkyBg)).padding(horizontal = 16.dp, vertical = 9.dp)) {
+                                Text("カレンダーを許可する", color = Palette.Sky, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                            }
+                        }
+                    }
                 }
             }
             Box(Modifier.fillMaxWidth().glass(20, Palette.GlassCard).padding(16.dp)) {
@@ -1478,51 +1501,31 @@ fun missingPermKeys(macros: List<Macro>, s: Engine.PermState): Set<String> {
 fun MissingPermRows(macros: List<Macro>, tick: Int, compact: Boolean = false, onStartMonitoring: () -> Unit = {}) {
     val context = LocalContext.current
     val running by DeviceMonitorService.running.collectAsState()
-    val keys = remember(tick, macros, running) { missingPermKeys(context, macros.filter { it.enabled }) }
+    // 許可の窓から戻ったときも表示を読み直す（設定画面からの復帰は tick が増える）
+    var localTick by remember { mutableIntStateOf(0) }
+    val keys = remember(tick, localTick, macros, running) { missingPermKeys(context, macros.filter { it.enabled }) }
+    val refresh: (Boolean) -> Unit = { localTick++ }
+    // 実行時の許可は窓で求め、恒久拒否のときだけ設定画面へ（PermNav）。設定画面しか無いものは安全に開く
+    val askNotif = rememberPermissionRequester("notif", refresh)
+    val askLocation = rememberPermissionRequester("location", refresh)
+    val askCalendar = rememberPermissionRequester("calendar", refresh)
+    val askBt = rememberPermissionRequester("bt", refresh)
+    fun open(key: String) { PermNav.openSettingsFor(context, key) }
     if ("monitor" in keys) PermRow("バックグラウンド監視", "充電・つながり・電池・アプリ開閉・場所・省電力・機内・集中を検出", "監視を開始すると端末に通知を出します", compact = compact, onClick = onStartMonitoring)
-    if ("notif" in keys) PermRow("通知", "実行結果や画面を開く案内に必要", "開いた画面で「通知」をオンにしてね", compact = compact) {
-        val i = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply { putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName) }
-        context.startActivity(i)
-    }
-    if ("dnd" in keys) PermRow("マナーモードの許可", "着信音の変更に必要", "開いた一覧で『きっかけ』を選んでオンにしてね", compact = compact) {
-        context.startActivity(Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS))
-    }
-    if ("write" in keys) PermRow("システム設定の変更", "明るさ、回転、消灯時間の変更に必要", "開いた画面でスイッチをオンにしてね", compact = compact) {
-        val i = Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS).apply { data = Uri.parse("package:" + context.packageName) }
-        context.startActivity(i)
-    }
-    if ("exact" in keys) PermRow("正確なアラームの許可", "時刻きっかけを正確に動かすために必要", "開いた画面で許可してね", compact = compact) {
-        if (Build.VERSION.SDK_INT >= 31) {
-            val i = Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM).apply { data = Uri.parse("package:" + context.packageName) }
-            context.startActivity(i)
-        }
-    }
-    if ("usage" in keys) PermRow("使用状況へのアクセス", "アプリの開閉を検出するために必要", "開いた一覧で『きっかけ』を選んで許可してね", compact = compact) {
-        context.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
-    }
-    if ("location" in keys) PermRow("位置情報", "場所・天気・日の出や日の入りに必要", "「正確な位置情報」を有効にしてください", compact = compact) {
-        val i = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply { data = Uri.parse("package:" + context.packageName) }
-        context.startActivity(i)
-    }
-    if ("location_always" in keys) PermRow("位置情報を常に許可", "アプリを閉じたあとも「家に着いたら」を見るために必要", "開いた画面で「権限」→「位置情報」→「常に許可」を選んでね", compact = compact) {
-        val i = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply { data = Uri.parse("package:" + context.packageName) }
-        context.startActivity(i)
-    }
+    if ("notif" in keys) PermRow("通知", "実行結果や画面を開く案内に必要", "出てきた窓か開いた画面で「通知」を許可してね", compact = compact) { askNotif() }
+    if ("dnd" in keys) PermRow("マナーモードの許可", "着信音の変更に必要", "開いた一覧で『きっかけ』を選んでオンにしてね", compact = compact) { open("dnd") }
+    if ("write" in keys) PermRow("システム設定の変更", "明るさ、回転、消灯時間の変更に必要", "開いた画面でスイッチをオンにしてね", compact = compact) { open("write") }
+    if ("exact" in keys) PermRow("正確なアラームの許可", "時刻きっかけを正確に動かすために必要", "開いた画面で許可してね", compact = compact) { open("exact") }
+    if ("usage" in keys) PermRow("使用状況へのアクセス", "アプリの開閉を検出するために必要", "開いた一覧で『きっかけ』を選んで許可してね", compact = compact) { open("usage") }
+    if ("location" in keys) PermRow("位置情報", "場所・天気・日の出や日の入りに必要", "「正確な位置情報」を許可してね", compact = compact) { askLocation() }
+    if ("location_always" in keys) PermRow("位置情報を常に許可", "アプリを閉じたあとも「家に着いたら」を見るために必要", "開いた画面で「権限」→「位置情報」→「常に許可」を選んでね", compact = compact) { open("location_always") }
     if ("wifi" in keys) PermRow("位置情報", "家のWi-Fi名を見分けるために必要", "「正確な位置情報」を有効にしてください", compact = compact) {
         val i = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply { data = Uri.parse("package:" + context.packageName) }
         context.startActivity(i)
     }
-    if ("bt" in keys) PermRow("Bluetooth", "「Bluetooth」きっかけに必要", "開いた画面で『権限』→『近くのデバイス』を許可してね", compact = compact) {
-        val i = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply { data = Uri.parse("package:" + context.packageName) }
-        context.startActivity(i)
-    }
-    if ("notiflisten" in keys) PermRow("通知へのアクセス", "「通知が来たら」に必要", "開いた一覧で『きっかけ』をオンにしてね", compact = compact) {
-        context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
-    }
-    if ("calendar" in keys) PermRow("カレンダー", "「予定を追加」に必要", "開いた画面で『権限』→『カレンダー』を許可してね", compact = compact) {
-        val i = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply { data = Uri.parse("package:" + context.packageName) }
-        context.startActivity(i)
-    }
+    if ("bt" in keys) PermRow("Bluetooth", "「Bluetooth」きっかけに必要", "「近くのデバイス」を許可してね", compact = compact) { askBt() }
+    if ("notiflisten" in keys) PermRow("通知へのアクセス", "「通知が来たら」に必要", "開いた一覧で『きっかけ』をオンにしてね", compact = compact) { open("notiflisten") }
+    if ("calendar" in keys) PermRow("カレンダー", "「予定を追加」に必要", "「カレンダー」を許可してね", compact = compact) { askCalendar() }
 }
 
 fun permGuideTitle(count: Int): String = when (count) {
