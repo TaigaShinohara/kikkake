@@ -407,7 +407,7 @@ object Engine {
     private fun postNotify(context: Context, macro: Macro, text: String, action: PendingIntent? = null): Boolean {
         if (!canShowRunNotifications(context)) return false
         val notif = NotificationCompat.Builder(context, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setSmallIcon(R.drawable.ic_stat_kikkake)
             .setContentTitle(macro.name)
             .setContentText(text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))

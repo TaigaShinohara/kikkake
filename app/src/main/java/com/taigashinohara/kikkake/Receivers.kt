@@ -167,7 +167,7 @@ class MacroRunWorker(context: Context, params: WorkerParameters) : CoroutineWork
     override suspend fun getForegroundInfo(): ForegroundInfo {
         Engine.ensureChannel(applicationContext)
         val notification = NotificationCompat.Builder(applicationContext, Engine.CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setSmallIcon(R.drawable.ic_stat_kikkake)
             .setContentTitle("きっかけ")
             .setContentText("自動化を実行しています")
             .setOngoing(true)

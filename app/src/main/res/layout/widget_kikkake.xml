@@ -11,7 +11,7 @@
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:text="きっかけ"
-        android:textColor="#C2185B"
+        android:textColor="@color/widget_title"
         android:textSize="12sp"
         android:textStyle="bold" />
 
@@ -20,6 +20,6 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="4dp"
-        android:textColor="#33272E"
+        android:textColor="@color/widget_text"
         android:textSize="16sp" />
 </LinearLayout>

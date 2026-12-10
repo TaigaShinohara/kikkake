@@ -109,7 +109,7 @@ class MacroRunService : Service() {
         fun runningNotification(context: Context) = run {
             Engine.ensureChannel(context)
             NotificationCompat.Builder(context, Engine.CHANNEL_ID)
-                .setSmallIcon(android.R.drawable.ic_dialog_info)
+                .setSmallIcon(R.drawable.ic_stat_kikkake)
                 .setContentTitle("きっかけ")
                 .setContentText("自動化を実行しています")
                 .setOngoing(true)
