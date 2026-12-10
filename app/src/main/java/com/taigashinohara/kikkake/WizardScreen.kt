@@ -86,7 +86,7 @@ fun AppPickerScreen(title: String, selected: String, onSelect: (String) -> Unit,
     val apps = appsState ?: emptyList()
     var query by remember { mutableStateOf("") }
     val shown = Logic.visibleApps(apps, query)
-    Column(Modifier.fillMaxSize().statusBarsPadding().padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().imePadding().padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("← もどる", color = Palette.Sky, fontWeight = FontWeight.Bold, modifier = Modifier.clickable { onBack() }.tapTarget().padding(horizontal = 8.dp))
         }
@@ -119,6 +119,29 @@ fun AppPickerScreen(title: String, selected: String, onSelect: (String) -> Unit,
     }
 }
 
+// ウィザードを抜ける前の確認。保存していない変更がある時だけ出す。
+// saveBlockedReason があると保存はできないので、理由を見せて「破棄／続ける」だけにする
+@Composable
+fun WizardLeaveDialog(saveBlockedReason: String?, onSave: () -> Unit, onDiscard: () -> Unit, onContinue: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onContinue,
+        title = { Text("入力した内容をどうしますか？") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("保存しないで戻ると、いまの入力は消えます。")
+                if (saveBlockedReason != null) Text("このままでは保存できません：$saveBlockedReason", color = Palette.Orange, fontSize = 13.sp)
+            }
+        },
+        confirmButton = {
+            Row {
+                TextButton(onClick = onDiscard) { Text("破棄する", color = Palette.Orange) }
+                if (saveBlockedReason == null) TextButton(onClick = onSave) { Text("保存する") }
+            }
+        },
+        dismissButton = { TextButton(onClick = onContinue) { Text("続ける") } }
+    )
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun WizardScreen(
@@ -146,7 +169,8 @@ fun WizardScreen(
     val scope = rememberCoroutineScope()
     val t = TriggerType.valueOf(triggerName)
     val saveBlocked = configurationError(t, param, actions) != null
-    Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+    // edge-to-edge なので、キーボードの分は自分で空ける（入力欄と下の「次へ／保存する」を隠さない）
+    Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().imePadding().padding(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             listOf("① きっかけ" to Palette.Pink, "② やること" to Palette.Orange, "③ 仕上げ" to Palette.Purple).forEachIndexed { idx, (label, color) ->
                 val active = idx + 1 == step
