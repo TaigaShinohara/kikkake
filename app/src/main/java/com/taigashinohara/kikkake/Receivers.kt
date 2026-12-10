@@ -28,14 +28,14 @@ class AlarmReceiver : BroadcastReceiver() {
     companion object {
         // 受信側は「実行してよいかの確認」と「次のアラーム予約」だけを短時間で済ませる。
         // 実際の実行（Web・AI・待ちを含み最長9分）は、goAsync の猶予（約10秒）に収まらないため
-        // 優先実行（expedited）の Worker に渡す。省電力中でも後回しになりにくい
+        // その場で前面サービスに渡す。Worker の優先実行は枠切れで後回しに落ちるので、断られた時だけ使う
         internal fun handle(context: Context, intent: Intent) {
             val id = intent.getLongExtra(Engine.EXTRA_MACRO_ID, -1L)
             if (id <= 0) return
             if (intent.getBooleanExtra(Engine.EXTRA_RESUME, false)) {
                 val identity = intent.getStringExtra("identity") ?: return
                 val macro = MacroStore(context).load().find { it.id == id && it.enabled && it.executionIdentity() == identity } ?: return
-                MacroRunWorker.enqueue(
+                MacroRunService.start(
                     context, macro,
                     resumeIndex = intent.getIntExtra(Engine.EXTRA_RESUME_INDEX, 0),
                     manual = intent.getBooleanExtra("manual", false)
@@ -52,7 +52,7 @@ class AlarmReceiver : BroadcastReceiver() {
                 macros
             }
             val macro = target ?: return
-            MacroRunWorker.enqueue(context, macro)
+            MacroRunService.start(context, macro)
         }
     }
 }

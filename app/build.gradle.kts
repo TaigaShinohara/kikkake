@@ -111,6 +111,8 @@ dependencies {
     implementation("androidx.core:core-ktx:1.15.0")
     // 端末内AI（Gemini Nano）への質問用。対応端末でのみ動く
     implementation("com.google.mlkit:genai-prompt:1.0.0-beta4")
+    // 場所きっかけのジオフェンス（端末側で低電力に出入りを見張る）。開発者サービスは ML Kit で既に使っている
+    implementation("com.google.android.gms:play-services-location:21.3.0")
     // JavaScript実行用（解釈モードで動かす）
     implementation("org.mozilla:rhino:1.7.15")
     testImplementation("junit:junit:4.13.2")

@@ -307,6 +307,13 @@ class StateStore(context: Context) {
     var placeState: String
         get() = prefs.getString("placeState", "") ?: ""
         set(v) = prefs.edit().putString("placeState", v).apply()
+    // 登録済みジオフェンスの内容（鍵の並び）と登録時刻。端末の再起動や位置オフで消えるので、時々登録し直す
+    var fenceSignature: String
+        get() = prefs.getString("fenceSignature", "") ?: ""
+        set(v) = prefs.edit().putString("fenceSignature", v).apply()
+    var fenceRegisteredAt: Long
+        get() = prefs.getLong("fenceRegisteredAt", 0L)
+        set(v) = prefs.edit().putLong("fenceRegisteredAt", v).apply()
     var lastFgPkg: String
         get() = prefs.getString("lastFgPkg", "") ?: ""
         set(v) = prefs.edit().putString("lastFgPkg", v).apply()
