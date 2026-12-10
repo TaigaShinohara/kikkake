@@ -13,6 +13,9 @@ import androidx.work.Configuration
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import androidx.work.WorkQuery
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -241,6 +244,32 @@ class BackgroundReliabilityTest {
     fun measuringGivesUpQuietlyWithoutPermission() = runBlocking {
         shadowOf(app).denyPermissions(Manifest.permission.ACCESS_FINE_LOCATION)
         assertNull(Engine.measureLatLngOnce(app, 200))
+    }
+
+    // エミュレータの Doze 中に fused だけへ頼むと20秒で時間切れになった（2026-12-10）。GPS にも同時に頼む
+    @Test
+    fun probeAsksTheLowPowerSourceAndGpsTogether() {
+        assertEquals(listOf("fused", "gps"), Logic.probeProviders(listOf("passive", "network", "fused", "gps")))
+        assertEquals(listOf("network", "gps"), Logic.probeProviders(listOf("passive", "network", "gps")))
+        assertEquals(listOf("gps"), Logic.probeProviders(listOf("passive", "gps")))
+        assertEquals(listOf("fused"), Logic.probeProviders(listOf("fused")))
+        assertTrue(Logic.probeProviders(listOf("passive")).isEmpty())
+    }
+
+    @Test
+    fun measuringTakesTheGpsAnswerWhenTheLowPowerSourceStaysSilent() = runBlocking {
+        shadowOf(app).grantPermissions(Manifest.permission.ACCESS_FINE_LOCATION)
+        val lm = app.getSystemService(android.location.LocationManager::class.java)
+        shadowOf(lm).setLocationEnabled(true)
+        shadowOf(lm).setProviderEnabled(android.location.LocationManager.GPS_PROVIDER, true)
+        shadowOf(lm).setProviderEnabled(android.location.LocationManager.NETWORK_PROVIDER, true)
+        val measuring = async(Dispatchers.Default) { Engine.measureLatLngOnce(app, 5_000) }
+        // network は黙ったまま、GPS だけが答える
+        while (!measuring.isCompleted) {
+            shadowOf(lm).simulateLocation(location(35.1709, 136.8815))
+            delay(50)
+        }
+        assertEquals(35.1709 to 136.8815, measuring.await())
     }
 
     private fun location(lat: Double, lng: Double) = Location("gps").apply {

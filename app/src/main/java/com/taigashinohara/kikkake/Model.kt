@@ -396,6 +396,11 @@ object Logic {
     fun placeUpdateIntervalMs(fencesAvailable: Boolean): Long = if (fencesAvailable) 15 * 60_000L else 5 * 60_000L
     fun placeUpdateDistanceM(fencesAvailable: Boolean): Float = if (fencesAvailable) 100f else 50f
 
+    // 裏でその場の位置を1回測るときに同時に頼む測位元。低電力の測位（fused か network）と GPS を両方使い、
+    // 先に返ってきた方を採る。低電力側だけだと、Wi-Fi・基地局で測れない場所や Doze 中は時間切れになる
+    fun probeProviders(enabled: List<String>): List<String> =
+        listOfNotNull(listOf("fused", "network").firstOrNull { it in enabled }, "gps".takeIf { it in enabled })
+
     fun constraintOk(type: ConstraintType, dayOfWeek: Int, hour: Int): Boolean = when (type) {
         ConstraintType.NONE -> true
         ConstraintType.WEEKDAY -> dayOfWeek in 2..6
