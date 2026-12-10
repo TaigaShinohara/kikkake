@@ -184,7 +184,7 @@ class DeviceMonitorService : Service() {
         val wantsPlace = MacroStore(this).load().any { it.enabled && it.trigger == TriggerType.LOCATION }
         val blind = wantsPlace && Build.VERSION.SDK_INT >= 29 && !hasBackgroundLocation()
         val notification = NotificationCompat.Builder(this, CHANNEL)
-            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setSmallIcon(R.drawable.ic_stat_kikkake)
             .setContentTitle(if (blind) "位置情報は見ていません" else "きっかけが端末の変化を監視しています")
             .setContentText(if (blind) "場所の自動化には「常に許可」が必要です" else null)
             .setContentIntent(open)
