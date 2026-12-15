@@ -31,6 +31,12 @@ class LargeFontScreenshotTest {
     }
 
     @Test
+    fun launch_feed_trial_largeFont() {
+        seedTestData(RuntimeEnvironment.getApplication(), onboardingDone = false, withMacros = false)
+        shot("launch_feed_trial_large.png") { KikkakeApp() }
+    }
+
+    @Test
     fun launch_feed_largeFont() {
         seedTestData(RuntimeEnvironment.getApplication(), onboardingDone = true, withMacros = true)
         shot("launch_feed_large.png") { KikkakeApp() }

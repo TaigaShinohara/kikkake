@@ -173,6 +173,16 @@ class AutomationRegressionTest {
     }
 
     @Test
+    fun manualTestSkipsLongWait() = runBlocking {
+        val started = System.nanoTime()
+        val result = Engine.executeTest(app, Macro(9, "待ち", TriggerType.TIME, "22:00", listOf(ActionItem(ActionType.WAIT, "5分"))))
+        val elapsedMs = (System.nanoTime() - started) / 1_000_000
+        assertTrue("試しの待ちが残っている: ${elapsedMs}ms", elapsedMs < 3_000)
+        assertEquals("ok", result.status)
+        assertTrue(result.message.contains("待ち時間は飛ばしました"))
+    }
+
+    @Test
     fun calendarReaderChecksAttendeeRowsWithoutReadingEventText() {
         shadowOf(app).grantPermissions(Manifest.permission.READ_CALENDAR)
         val queried = mutableListOf<String>()

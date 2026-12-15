@@ -599,7 +599,10 @@ private fun KikkakeScreens(snackbarHost: SnackbarHostState) {
     // v2.7.0：初回でも講義を挟まずフィード直行（C-2）。試し置きはフィード先頭のカードで受ける
     var screen by rememberSaveable { mutableStateOf("feed") }
     var bookmarksReturn by rememberSaveable { mutableStateOf("feed") }
+    var helpReturn by rememberSaveable { mutableStateOf("feed") }
     var trialDone by remember { mutableStateOf(stateStore.trialDone) }
+    // 初回は困りごとだけを見せる。例の一覧は「ほかの例を見る」まで出さない（戻るとまた困りごとから）
+    var showExamples by rememberSaveable { mutableStateOf(false) }
     var tryNowId by remember { mutableStateOf(-1L) }
     // フィードのブックマーク（テンプレの macroName の集合、v2.8.0）
     var bookmarks by remember { mutableStateOf(stateStore.bookmarks) }
@@ -727,6 +730,8 @@ private fun KikkakeScreens(snackbarHost: SnackbarHostState) {
     fun wizardDraft(): Macro = wizard.toDraft(macros)
 
     fun addMacro(draft: Macro, message: String) {
+        stateStore.trialDone = true
+        trialDone = true
         val (all, created) = store.add(listOf(draft))
         macros = all
         val m = created.single()
@@ -834,17 +839,19 @@ private fun KikkakeScreens(snackbarHost: SnackbarHostState) {
     }
 
     if (screen == "help") {
-        BackHandler { screen = "home" }
-        HelpScreen(onBack = { screen = "home" })
+        BackHandler { screen = helpReturn }
+        HelpScreen(onBack = { screen = helpReturn })
         return
     }
 
-    permGuide?.let { g -> PermGuideDialog(macro = g, tick = resumeTick, onClose = { permGuide = null }, onBackToFeed = { permGuide = null; screen = "feed" }, onStartMonitoring = { setMonitoring(true) }) }
+    permGuide?.let { g -> PermGuideDialog(macro = g, tick = resumeTick, onClose = { permGuide = null }, onStartMonitoring = { setMonitoring(true) }) }
     if (showImport) {
         ImportDialog(
             onDismiss = { showImport = false },
             onAdd = { items ->
                 macros = store.add(items).first
+                stateStore.trialDone = true
+                trialDone = true
                 showImport = false
                 screen = "home"
                 scope.launch { snackbarHost.showSnackbar("${items.size}件をオフの状態で追加しました") }
@@ -887,6 +894,8 @@ private fun KikkakeScreens(snackbarHost: SnackbarHostState) {
     // テンプレを自分の自動化にする共通処理（フィード／ブックマーク画面で共用）
     val useTemplate: (Template) -> Unit = { t ->
         if (macros.any { it.name == t.macroName }) {
+            stateStore.trialDone = true
+            trialDone = true
             scope.launch { snackbarHost.showSnackbar("「${t.macroName}」はもうあるよ") }
         } else {
             // 場所が要るきっかけは、自分の場所が決まるまでオフで置く
@@ -977,7 +986,9 @@ private fun KikkakeScreens(snackbarHost: SnackbarHostState) {
                     }
                 }
             },
-            onTrialSkip = { stateStore.trialDone = true; trialDone = true },
+            showExamples = showExamples,
+            onBrowseExamples = { showExamples = true },
+            onOpenHelp = { helpReturn = "feed"; screen = "help" },
             onUse = useTemplate,
             onOpenMySet = { screen = "home" },
             bookmarks = bookmarks,
@@ -1008,17 +1019,17 @@ private fun KikkakeScreens(snackbarHost: SnackbarHostState) {
                 // 大きい文字では右側のボタンが入りきらないため、折り返せる並びにする（入らなければ次の行へ回る）
                 // 見出しに weight を付けると、入りきらないときに見出しの方が縦に潰れる。重み付きの空白を挟み、ボタンの方を次の行へ回す
                 FlowRow(Modifier.fillMaxWidth()) {
-                    Text("マイセット", fontSize = 28.sp, fontWeight = FontWeight.Bold, color = Palette.Ink, modifier = Modifier.align(Alignment.CenterVertically))
+                    Text("つくったもの", fontSize = 28.sp, fontWeight = FontWeight.Bold, color = Palette.Ink, modifier = Modifier.align(Alignment.CenterVertically))
                     Spacer(Modifier.weight(1f))
                     Row(Modifier.align(Alignment.CenterVertically), verticalAlignment = Alignment.CenterVertically) {
                         // 設定関連はカスタマイズ画面へ集約（v2.12.0）
                         TapTarget(onClick = { screen = "customize" }) {
                             Box(Modifier.clip(RoundedCornerShape(999.dp)).background(tintBrush(Palette.SkyBg)).padding(horizontal = 14.dp, vertical = 9.dp)) {
-                                Text("カスタマイズ", color = Palette.Sky, fontWeight = FontWeight.Bold, fontSize = 14.sp, maxLines = 1)
+                                Text("設定", color = Palette.Sky, fontWeight = FontWeight.Bold, fontSize = 14.sp, maxLines = 1)
                             }
                         }
                         Spacer(Modifier.width(4.dp))
-                        Text("使い方", color = Palette.Sky, fontWeight = FontWeight.Bold, fontSize = 15.sp, modifier = Modifier.clickable(role = Role.Button) { screen = "help" }.tapTarget().padding(horizontal = 8.dp))
+                        Text("使い方", color = Palette.Sky, fontWeight = FontWeight.Bold, fontSize = 15.sp, modifier = Modifier.clickable(role = Role.Button) { helpReturn = "home"; screen = "help" }.tapTarget().padding(horizontal = 8.dp))
                     }
                 }
                 // ブックマークはマイセットからも行けるように（v2.12.0）。印はカードと同じしおり
@@ -1032,8 +1043,8 @@ private fun KikkakeScreens(snackbarHost: SnackbarHostState) {
                 item {
                     Box(Modifier.fillMaxWidth().glass(20, Palette.PinkBg).padding(20.dp)) {
                         Column {
-                            Text("まだ自動化がありません", fontWeight = FontWeight.Bold, fontSize = 18.sp, color = Palette.Pink)
-                            Text("フィードのテンプレから1つ足すか、「＋ つくる」から作れます。", color = Palette.Ink, fontSize = 15.sp, lineHeight = 24.sp)
+                            Text("まだありません", fontWeight = FontWeight.Bold, fontSize = 18.sp, color = Palette.Pink)
+                            Text("例の一覧から1つ足すか、「＋ つくる」で作れます。", color = Palette.Ink, fontSize = 15.sp, lineHeight = 24.sp)
                         }
                     }
                 }
@@ -1186,29 +1197,37 @@ fun CustomizeScreen(
 ) {
     Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp)) {
         Spacer(Modifier.height(12.dp))
-        Text("← マイセット", color = Palette.Sky, fontWeight = FontWeight.Bold, fontSize = 15.sp, modifier = Modifier.clickable { onBack() }.tapTarget())
-        Text("カスタマイズ", fontSize = 28.sp, fontWeight = FontWeight.Bold, color = Palette.Ink)
+        Text("← つくったもの", color = Palette.Sky, fontWeight = FontWeight.Bold, fontSize = 15.sp, modifier = Modifier.clickable { onBack() }.tapTarget())
+        Text("設定", fontSize = 28.sp, fontWeight = FontWeight.Bold, color = Palette.Ink)
+        Spacer(Modifier.height(8.dp))
+        Text("ふだん触るのは、いちばん上だけです。", color = Palette.InkSoft, fontSize = 14.sp, lineHeight = 22.sp)
         Spacer(Modifier.height(16.dp))
         Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
             Box(Modifier.fillMaxWidth().glass(20, Palette.GlassCard).padding(16.dp)) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("AIに聞く の設定", fontWeight = FontWeight.Bold, color = Palette.Ink, fontSize = 16.sp)
-                    Text(aiKeyLabel ?: if (aiKeySet) "APIキー：設定済み" else "APIキー：未設定", color = if (aiKeyLabel?.contains("再入力") == true) Palette.Orange else Palette.InkSoft, fontSize = 13.sp, lineHeight = 21.sp)
-                    TapTarget(onClick = { onOpenAiSettings() }, pressStyle = true) {
-Box(Modifier.clip(RoundedCornerShape(999.dp)).background(tintBrush(Palette.SkyBg)).padding(horizontal = 16.dp, vertical = 9.dp)) {
-                        Text("設定する", color = Palette.Sky, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("画面を閉じても見守る", fontWeight = FontWeight.Bold, color = Palette.Ink,
+                            fontSize = 16.sp, modifier = Modifier.weight(1f))
+                        Switch(checked = monitoringEnabled, onCheckedChange = onToggleMonitoring,
+                            modifier = Modifier.semantics { contentDescription = "画面を閉じても見守る" })
                     }
-}
+                    Text(
+                        when {
+                            monitoringRunning -> "いま見守っています。通知から止められます。"
+                            monitoringEnabled -> "準備できています。対象の自動化をオンにすると、見守りを始めます。"
+                            else -> "充電、Wi-Fi、電池、アプリの開閉、場所などを、画面を閉じていても受け取ります。見ているあいだは通知が出ます。"
+                        },
+                        color = Palette.InkSoft, fontSize = 13.sp, lineHeight = 21.sp
+                    )
                 }
             }
-            if (stateStore != null) OnDeviceAiCard(stateStore)
             Box(Modifier.fillMaxWidth().glass(20, Palette.GlassCard).padding(16.dp)) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("今日のおすすめ（カレンダー連動）", fontWeight = FontWeight.Bold, color = Palette.Ink, fontSize = 16.sp, modifier = Modifier.weight(1f))
+                        Text("今日のおすすめ", fontWeight = FontWeight.Bold, color = Palette.Ink, fontSize = 16.sp, modifier = Modifier.weight(1f))
                         Switch(checked = dayFeedEnabled, onCheckedChange = { onToggleDayFeed(it) })
                     }
-                    Text("ONにすると、その日の予定に合うテンプレがフィードの上に来ます。予定の時刻・件数・参加者の有無だけを端末内で使います。", color = Palette.InkSoft, fontSize = 13.sp, lineHeight = 21.sp)
+                    Text("オンにすると、その日の予定に合いそうな例が、一覧の上に来ます。使うのは予定の時刻・件数・誰かと一緒か、だけです。", color = Palette.InkSoft, fontSize = 13.sp, lineHeight = 21.sp)
                     if (dayFeedEnabled && dayFeedPermMissing) {
                         Text("カレンダーを許可するまで、曜日と時間帯で選びます。", color = Palette.Orange, fontSize = 13.sp, lineHeight = 21.sp)
                         TapTarget(onClick = onRequestCalendar, pressStyle = true) {
@@ -1217,24 +1236,6 @@ Box(Modifier.clip(RoundedCornerShape(999.dp)).background(tintBrush(Palette.SkyBg
                             }
                         }
                     }
-                }
-            }
-            Box(Modifier.fillMaxWidth().glass(20, Palette.GlassCard).padding(16.dp)) {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("バックグラウンド監視", fontWeight = FontWeight.Bold, color = Palette.Ink,
-                            fontSize = 16.sp, modifier = Modifier.weight(1f))
-                        Switch(checked = monitoringEnabled, onCheckedChange = onToggleMonitoring,
-                            modifier = Modifier.semantics { contentDescription = "バックグラウンド監視" })
-                    }
-                    Text(
-                        when {
-                            monitoringRunning -> "監視中。通知から停止できます。"
-                            monitoringEnabled -> "待機中。対象の自動化がオンになると監視を開始します。"
-                            else -> "充電、有線ヘッドホン、Wi-Fi、電池、アプリ開閉、場所、省電力、機内モード、集中モードに必要です。監視中は通知を表示します。"
-                        },
-                        color = Palette.InkSoft, fontSize = 13.sp, lineHeight = 21.sp
-                    )
                 }
             }
             Box(Modifier.fillMaxWidth().glass(20, Palette.GlassCard).padding(16.dp)) {
@@ -1254,23 +1255,36 @@ Box(Modifier.clip(RoundedCornerShape(999.dp)).background(tintBrush(Palette.SkyBg
                     }
                 }
             }
+            Box(Modifier.fillMaxWidth().glass(20, Palette.GlassCard).padding(16.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("AIに聞く", fontWeight = FontWeight.Bold, color = Palette.Ink, fontSize = 16.sp)
+                    Text("ふだんは使わなくて大丈夫です。", color = Palette.InkSoft, fontSize = 13.sp, lineHeight = 21.sp)
+                    Text(aiKeyLabel ?: if (aiKeySet) "APIキー：設定済み" else "APIキー：未設定", color = if (aiKeyLabel?.contains("再入力") == true) Palette.Orange else Palette.InkSoft, fontSize = 13.sp, lineHeight = 21.sp)
+                    TapTarget(onClick = { onOpenAiSettings() }, pressStyle = true) {
+Box(Modifier.clip(RoundedCornerShape(999.dp)).background(tintBrush(Palette.SkyBg)).padding(horizontal = 16.dp, vertical = 9.dp)) {
+                        Text("設定する", color = Palette.Sky, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                    }
+}
+                }
+            }
+            if (stateStore != null) OnDeviceAiCard(stateStore)
         }
     }
 }
 
 // 初回だけフィード先頭に出る「試し置き」カード（旧オンボーディングの吸収先、C-2）
 @Composable
-fun TrialCard(onPick: (String) -> Unit, onSkip: () -> Unit) {
+fun TrialCard(onPick: (String) -> Unit, onBrowse: () -> Unit) {
     Box(Modifier.fillMaxWidth().glass(20, Palette.PinkBg).padding(18.dp)) {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text("はじめて？ 困りごとを1つ選んでね", fontWeight = FontWeight.Bold, fontSize = 17.sp, color = Palette.Pink)
             Text("ぴったりの自動化を1つ置きます。気に入らなければ、あとから消せます。", color = Palette.Ink, fontSize = 14.sp, lineHeight = 22.sp)
-            listOf("night" to "🌙 夜に音が鳴って困る", "battery" to "🔋 電池の減りが気になる", "unknown" to "🤔 まだわからない").forEach { (key, label) ->
+            listOf("night" to "🌙 夜に音が鳴って困る", "battery" to "🔋 電池の減りが気になる").forEach { (key, label) ->
                 Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(tintBrush(Palette.GlassCard)).pressable { onPick(key) }.padding(horizontal = 16.dp, vertical = 13.dp)) {
                     Text(label, fontWeight = FontWeight.Bold, fontSize = 15.sp, color = Palette.Ink)
                 }
             }
-            Text("あとで", color = Palette.InkSoft, fontWeight = FontWeight.Bold, fontSize = 14.sp, modifier = Modifier.clickable(role = Role.Button) { onSkip() }.tapTarget().padding(horizontal = 4.dp))
+            Text("ほかの例を見る", color = Palette.InkSoft, fontWeight = FontWeight.Bold, fontSize = 14.sp, modifier = Modifier.clickable(role = Role.Button) { onBrowse() }.tapTarget().padding(horizontal = 4.dp))
         }
     }
 }
@@ -1329,8 +1343,9 @@ fun TodayStrip(text: String) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun FeedScreen(macros: List<Macro>, onUse: (Template) -> Unit, onOpenMySet: () -> Unit, showTrial: Boolean = false, onTrialPick: (String) -> Unit = {}, onTrialSkip: () -> Unit = {}, bookmarks: Set<String> = emptySet(), onToggleBookmark: (Template) -> Unit = {}, onOpenBookmarks: () -> Unit = {}, dayFeedEnabled: Boolean = false, refreshKey: Int = 0, monitoringRunning: Boolean = false,
+fun FeedScreen(macros: List<Macro>, onUse: (Template) -> Unit, onOpenMySet: () -> Unit, showTrial: Boolean = false, onTrialPick: (String) -> Unit = {}, showExamples: Boolean = true, onBrowseExamples: () -> Unit = {}, onOpenHelp: () -> Unit = {}, bookmarks: Set<String> = emptySet(), onToggleBookmark: (Template) -> Unit = {}, onOpenBookmarks: () -> Unit = {}, dayFeedEnabled: Boolean = false, refreshKey: Int = 0, monitoringRunning: Boolean = false,
                listState: LazyListState = rememberLazyListState(), expandedNames: Set<String>? = null, onToggleExpanded: (String) -> Unit = {}) {
+    val catalog = !showTrial || showExamples
     val permNeeds = rememberPermNeeds(refreshKey, monitoringRunning)
     val dayFeed = rememberDayFeed(dayFeedEnabled, macros, refreshKey)
     val recNames = dayFeed?.recommended?.map { it.macroName }?.toSet() ?: emptySet()
@@ -1345,11 +1360,12 @@ fun FeedScreen(macros: List<Macro>, onUse: (Template) -> Unit, onOpenMySet: () -
     Box(Modifier.fillMaxSize().statusBarsPadding()) {
         Column(Modifier.fillMaxSize()) {
             // 大きい文字（2.0倍）で見出しとピルが1行に入らないときは、ピルを次の行へ回す（見出しを縦に潰さない）
-            FlowRow(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp)) {
+            FlowRow(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text("きっかけ", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = Palette.Ink, modifier = Modifier.align(Alignment.CenterVertically))
                 Spacer(Modifier.weight(1f))
-                // ブックマークはピル型ボタンにして、大きい文字設定でも折り返さない（v2.10.0）
-                TapTarget(onClick = { onOpenBookmarks() }, modifier = Modifier.align(Alignment.CenterVertically)) {
+                if (catalog) {
+                    // ブックマークは、例を見ているときだけ出す。最初の一歩では選択肢を増やさない
+                    TapTarget(onClick = { onOpenBookmarks() }, modifier = Modifier.align(Alignment.CenterVertically)) {
 Box(Modifier.clip(RoundedCornerShape(999.dp)).background(tintBrush(Palette.SkyBg)).padding(horizontal = 12.dp, vertical = 8.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         BookmarkMark(bookmarks.isNotEmpty())
@@ -1358,13 +1374,19 @@ Box(Modifier.clip(RoundedCornerShape(999.dp)).background(tintBrush(Palette.SkyBg
                     }
                 }
 }
+                }
+                TapTarget(onClick = onOpenHelp, modifier = Modifier.align(Alignment.CenterVertically)) {
+                    Text("使い方", color = Palette.Sky, fontWeight = FontWeight.Bold, fontSize = 15.sp, modifier = Modifier.padding(horizontal = 8.dp))
+                }
             }
             // 一覧は下のマイセットボタンの手前で終わらせる。ボタンを一覧の上に浮かせると、
             // スクロール位置によってカードの「これを使う」に重なるため（3ボタンナビでも隠れない）
-            LazyColumn(state = listState, contentPadding = PaddingValues(bottom = 16.dp), modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                if (showTrial) {
-                    item(key = "trial") { TrialCard(onPick = onTrialPick, onSkip = onTrialSkip) }
+            if (!catalog) {
+                Column(Modifier.weight(1f).fillMaxWidth().navigationBarsPadding().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                    TrialCard(onPick = onTrialPick, onBrowse = onBrowseExamples)
+                    Text("選んだあとは、音や画面で動きを確かめられます。待ち時間は、試しのときは飛ばします。", color = Palette.InkSoft, fontSize = 14.sp, lineHeight = 22.sp)
                 }
+            } else LazyColumn(state = listState, contentPadding = PaddingValues(bottom = 16.dp), modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 if (showTrial) {
                     item(key = "trialHint") {
                         Text("気に入ったら「これを使う」で、自分の自動化になります。", color = Palette.InkSoft, fontSize = 14.sp, lineHeight = 22.sp)
@@ -1378,11 +1400,11 @@ Box(Modifier.clip(RoundedCornerShape(999.dp)).background(tintBrush(Palette.SkyBg
                 }
                 itemsIndexed(Templates.filter { it.macroName !in recNames }, key = { _, t -> t.macroName }) { _, t -> FeedCard(t, Templates.indexOf(t), added = macros.any { it.name == t.macroName }, expanded = expandedNames?.contains(t.macroName), onToggleExpanded = { onToggleExpanded(t.macroName) }, onUse = { onUse(t) }, bookmarked = t.macroName in bookmarks, onToggleBookmark = { onToggleBookmark(t) }, missingKeys = permNeeds[t.macroName] ?: emptySet(), modifier = Modifier.animateItem()) }
             }
-            // マイセットへのボタン（画面下部に常時表示。一覧とは重ねない）
-            Box(
+            // つくったものへのボタン。最初の困りごと選択中は出さない（選択肢を1つに保つ）
+            if (catalog) Box(
                 Modifier.align(Alignment.CenterHorizontally).navigationBarsPadding().padding(top = 6.dp, bottom = 16.dp).shadow(10.dp, RoundedCornerShape(999.dp)).clip(RoundedCornerShape(999.dp)).background(solidBrush(Palette.Pink)).pressable { onOpenMySet() }.padding(horizontal = 26.dp, vertical = 14.dp)
             ) {
-                Text("マイセット（${macros.size}件）", color = Palette.OnSolid, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                Text("つくったもの（${macros.size}件）", color = Palette.OnSolid, fontWeight = FontWeight.Bold, fontSize = 16.sp)
             }
         }
     }
@@ -1445,7 +1467,7 @@ fun permKeyLabel(key: String): String = when (key) {
     "location_service" -> "位置情報オン"
     "location_always" -> "位置情報の常時許可"
     "bt" -> "Bluetooth"
-    "monitor" -> "バックグラウンド監視"
+    "monitor" -> "見守る設定"
     "notiflisten" -> "通知へのアクセス"
     "calendar" -> "カレンダー"
     else -> key
@@ -1490,6 +1512,13 @@ fun FeedCard(t: Template, index: Int, added: Boolean, onUse: () -> Unit, modifie
                 Box(Modifier.clip(RoundedCornerShape(999.dp)).background(tintBrush(Palette.Line)).padding(horizontal = 10.dp, vertical = 5.dp)) {
                     Text("$sceneIcon $sceneLabel", color = Palette.InkSoft, fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1)
                 }
+                if (t.badge.isNotBlank()) {
+                    Spacer(Modifier.width(8.dp))
+                    // 推しの印。主ボタン（これを使う）と同じベタ塗りにすると、押せないボタンに見える
+                    Box(Modifier.clip(RoundedCornerShape(999.dp)).background(tintBrush(Palette.PinkBg)).padding(horizontal = 10.dp, vertical = 5.dp)) {
+                        Text(t.badge, color = Palette.Pink, fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1)
+                    }
+                }
                 Spacer(Modifier.weight(1f))
                 // あとで見返すためのブックマーク（v2.8.0）。v2.13.3で絵文字から描画マークへ（状態が読める形に）
                 TapTarget(onClick = { onToggleBookmark() }, pressStyle = true, modifier = Modifier.semantics { contentDescription = "ブックマーク"; stateDescription = if (bookmarked) "保存済み" else "未保存"; selected = bookmarked }) {
@@ -1521,7 +1550,7 @@ Box(Modifier.clip(RoundedCornerShape(999.dp)).background(tintBrush(if (bookmarke
                         FeedChip(t.constraintType.label, Palette.PurpleBg, Palette.Purple)
                     }
                 }
-                if (t.trigger.needsDeviceMonitor) Text("バックグラウンド監視が必要です", color = Palette.InkSoft, fontSize = 13.sp)
+                if (t.trigger.needsDeviceMonitor) Text("画面を閉じても動かすには、見守る設定が要ります", color = Palette.InkSoft, fontSize = 13.sp)
             }
             // 許可の表示はボタンと並ぶので、ピル型にすると「押せるもの」に見える。平らなラベル（点＋文字）にして、状態表示だと分かる形にする（v2.13.3）。何の許可かも書く
             // v2.13.4：ボタン行と横並びだと、バッジ＋大きい文字設定でラベルの場所が潰れて名前が「…」だけになった（実機確認）。ボタン行の上に独立した行として置く
@@ -1529,18 +1558,13 @@ Box(Modifier.clip(RoundedCornerShape(999.dp)).background(tintBrush(if (bookmarke
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                     Box(Modifier.size(7.dp).clip(RoundedCornerShape(999.dp)).background(if (missingKeys.isNotEmpty()) Palette.Sky else Palette.Pink))
                     Text(
-                        if (missingKeys.isEmpty()) "すぐ試せる" else "設定が要る：" + missingKeys.take(2).joinToString("・") { permKeyLabel(it) } + if (missingKeys.size > 2) " ほか" else "",
+                        if (missingKeys.isEmpty()) "すぐ試せる" else "許可が要る：" + missingKeys.take(2).joinToString("・") { permKeyLabel(it) } + if (missingKeys.size > 2) " ほか" else "",
                         // 大きい文字でも何の設定かが読めるよう、2行まで折り返す
                         color = Palette.InkSoft, fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis
                     )
                 }
             }
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (t.badge.isNotBlank()) {
-                    Box(Modifier.clip(RoundedCornerShape(999.dp)).background(solidBrush(Palette.Pink)).padding(horizontal = 10.dp, vertical = 5.dp)) {
-                        Text(t.badge, color = Palette.OnSolid, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                    }
-                }
                 // 「今日のおすすめ」の印（v2.14.0）。水色＝情報の色で、静かに付ける
                 if (recommended) {
                     Box(Modifier.clip(RoundedCornerShape(999.dp)).background(tintBrush(Palette.SkyBg)).padding(horizontal = 10.dp, vertical = 5.dp)) {
@@ -1628,7 +1652,7 @@ fun HelpScreen(onBack: () -> Unit) {
         }
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(top = 16.dp, bottom = 20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             Text("使い方", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = Palette.Ink)
-            Text("マイセットの「＋ つくる」から作れます。", fontSize = 15.sp, color = Palette.InkSoft, lineHeight = 24.sp)
+            Text("つくったものの「＋ つくる」から、自分でも作れます。", fontSize = 15.sp, color = Palette.InkSoft, lineHeight = 24.sp)
             Column {
                 HelpStep("1", Palette.Pink, Palette.PinkBg, "きっかけを選ぶ", "「22時になったら」「電池が減ったら」みたいな、始まりの合図。", helpTriggerExamples(), showLine = true)
                 HelpStep("2", Palette.Orange, Palette.OrangeBg, "やることを選ぶ", "静かにする、通知する…。組み合わせもOK。", helpActionExamples(), showLine = true)
@@ -1637,8 +1661,8 @@ fun HelpScreen(onBack: () -> Unit) {
             Box(Modifier.fillMaxWidth().glass(20, Palette.GlassCard).padding(16.dp)) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("困ったときは", fontWeight = FontWeight.Bold, fontSize = 18.sp, color = Palette.Ink)
-                    HelpTip("動かない時は、マイセットの「権限チェック」を見てね。足りない許可があると動きません。")
-                    HelpTip("充電・有線ヘッドホン・Wi-Fi・電池・アプリ開閉・場所・省電力・機内モード・集中モードには、バックグラウンド監視が必要です。")
+                    HelpTip("動かない時は、つくったものの「動かすための許可」を見てね。足りない許可があると動きません。")
+                    HelpTip("充電・ヘッドホン・Wi-Fi・電池・アプリの開閉・場所には、画面を閉じても見守る設定が要ります。")
                 }
             }
             Spacer(Modifier.height(24.dp))
@@ -1696,7 +1720,7 @@ fun PermissionSection(tick: Int, macros: List<Macro>, onStartMonitoring: () -> U
     if (keys.isEmpty()) return
     Box(Modifier.fillMaxWidth().glass(20, Palette.SkyBg).padding(16.dp)) {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("権限チェック", fontWeight = FontWeight.Bold, fontSize = 17.sp, color = Palette.Sky)
+            Text("動かすための許可", fontWeight = FontWeight.Bold, fontSize = 17.sp, color = Palette.Sky)
             MissingPermRows(macros.filter { it.enabled }, tick, compact = true, onStartMonitoring = onStartMonitoring)
         }
     }
@@ -1743,7 +1767,7 @@ fun MissingPermRows(macros: List<Macro>, tick: Int, compact: Boolean = false, on
     val askCalendar = rememberPermissionRequester("calendar", refresh)
     val askBt = rememberPermissionRequester("bt", refresh)
     fun open(key: String) { PermNav.openSettingsFor(context, key) }
-    if ("monitor" in keys) PermRow("バックグラウンド監視", "充電・つながり・電池・アプリ開閉・場所・省電力・機内・集中を検出", "監視を開始すると端末に通知を出します", compact = compact, onClick = onStartMonitoring)
+    if ("monitor" in keys) PermRow("画面を閉じても見守る", "充電・つながり・電池・アプリの開閉・場所を、画面を閉じていても見る", "オンにすると通知が出ます", compact = compact, onClick = onStartMonitoring)
     if ("notif" in keys) PermRow("通知", "実行結果や画面を開く案内に必要", "出てきた窓か開いた画面で「通知」を許可してね", compact = compact) { askNotif() }
     if ("dnd" in keys) PermRow("マナーモードの許可", "着信音の変更に必要", "開いた一覧で『きっかけ』を選んでオンにしてね", compact = compact) { open("dnd") }
     if ("write" in keys) PermRow("システム設定の変更", "明るさ、回転、消灯時間の変更に必要", "開いた画面でスイッチをオンにしてね", compact = compact) { open("write") }
@@ -1766,7 +1790,7 @@ fun permGuideTitle(count: Int): String = when (count) {
 
 // 保存・追加の直後に出す許可案内（B-2）。そろったら完了を伝える
 @Composable
-fun PermGuideDialog(macro: Macro, tick: Int, onClose: () -> Unit, onBackToFeed: () -> Unit = {}, onStartMonitoring: () -> Unit = {}) {
+fun PermGuideDialog(macro: Macro, tick: Int, onClose: () -> Unit, onStartMonitoring: () -> Unit = {}) {
     val context = LocalContext.current
     val running by DeviceMonitorService.running.collectAsState()
     val keys = remember(tick, macro, running) { missingPermKeys(context, listOf(macro)) }
@@ -1778,15 +1802,14 @@ fun PermGuideDialog(macro: Macro, tick: Int, onClose: () -> Unit, onBackToFeed: 
                 if (keys.isEmpty()) {
                     Text("全部そろったよ。これで「${macro.name}」が動きます。", color = Palette.Ink, fontSize = 15.sp, lineHeight = 24.sp)
                 } else {
-                    Text("「${macro.name}」を動かすために必要な設定です。", color = Palette.Ink, fontSize = 15.sp, lineHeight = 24.sp)
-                    // 手続きより先に「戻る」導線を出す（C-3）：許可はあとからでもできる
-                    PrimaryButton("まずフィードに戻る", modifier = Modifier.fillMaxWidth()) { onBackToFeed() }
-                    Text("許可は、あとからマイセットの「権限チェック」でもできます。", color = Palette.InkSoft, fontSize = 13.sp, lineHeight = 21.sp)
+                    Text("「${macro.name}」を動かすために、次だけ許可してね。", color = Palette.Ink, fontSize = 15.sp, lineHeight = 24.sp)
+                    Text("閉じたあとの「今すぐ試す」で、待ち時間は飛ばして動きを確認できます。", color = Palette.InkSoft, fontSize = 13.sp, lineHeight = 21.sp)
                     MissingPermRows(listOf(macro.copy(enabled = true)), tick, onStartMonitoring = onStartMonitoring)
+                    Text("許可は、あとから「動かすための許可」でもできます。", color = Palette.InkSoft, fontSize = 13.sp, lineHeight = 21.sp)
                 }
             }
         },
-        confirmButton = { TextButton(onClick = onClose) { Text(if (keys.isEmpty()) "閉じる" else "あとで", color = Palette.Pink) } }
+        confirmButton = { TextButton(onClick = onClose) { Text("閉じる", color = Palette.Pink) } }
     )
 }
 
@@ -1842,9 +1865,9 @@ fun TileAction(text: String, modifier: Modifier = Modifier, enabled: Boolean = t
 // v2.13.4：はみ出すときは … で省略する（実機の2列タイルでチップがタイルの端からはみ出して切れていた）
 @Composable
 fun TileChip(text: String, bg: Color, fg: Color) {
-    Box(Modifier.widthIn(max = 140.dp).clip(RoundedCornerShape(999.dp)).background(tintBrush(bg)).padding(horizontal = 9.dp, vertical = 4.dp)) {
-        // 大きい文字では1行に入らないため、チップの中で2行まで折り返す（それでも入らなければ … で省略）
-        Text(text, color = fg, fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+    // 幅を狭く制限しない。横並びにすると残り幅へ押し込まれ、最後の1文字だけ次の行に落ちる
+    Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(tintBrush(bg)).padding(horizontal = 9.dp, vertical = 4.dp)) {
+        Text(text, color = fg, fontWeight = FontWeight.Bold, fontSize = 12.sp, lineHeight = 16.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -1865,13 +1888,14 @@ fun MacroTile(macro: Macro, highlighted: Boolean, onToggle: () -> Unit, onTest: 
                 Text(macro.name, color = Palette.Ink, fontWeight = FontWeight.Bold, fontSize = 16.sp, lineHeight = 22.sp, maxLines = 2)
                 // 要約は文章ではなくチップ2つ（きっかけ→やること）で見せる。文の途中で折れて「通知を／出す」みたいにならないように（v2.13.2）
                 val (trigPart, actPart) = Logic.tileSummaryParts(macro)
-                // v2.13.4：矢印＋動作チップをひとかたまり（Row）にすると、狭い2列タイルで塊ごと幅を超えて端で切れた。
-                // FlowRow の部品としてバラに並べ、入らなければ動作チップが次の行に回る形にする
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                // 2列の狭い幅で横に並べると、動作の文が1文字だけ次の行へ落ちる。縦に積んで、タイル幅いっぱいで読ませる
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     TileChip(trigPart, Palette.PinkBg, Palette.Pink)
                     if (actPart != null) {
-                        Text("→", color = Palette.InkSoft, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
-                        TileChip(actPart, Palette.OrangeBg, Palette.Orange)
+                        val main = actPart.substringBefore("、")
+                        val more = actPart.substringAfter("、", "")
+                        TileChip(main, Palette.OrangeBg, Palette.Orange)
+                        if (more.isNotEmpty()) Text(more, color = Palette.InkSoft, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }
@@ -1882,10 +1906,13 @@ fun MacroTile(macro: Macro, highlighted: Boolean, onToggle: () -> Unit, onTest: 
                     Spacer(Modifier.weight(1f))
                     Switch(checked = macro.enabled, onCheckedChange = { onToggle() }, modifier = Modifier.semantics { contentDescription = macro.name }, colors = SwitchDefaults.colors(checkedTrackColor = Palette.Pink, checkedThumbColor = Color.White, uncheckedThumbColor = Color.White, uncheckedTrackColor = Palette.GlassCard, uncheckedBorderColor = Palette.Line))
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (!justAdded) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     // 実行中は押せなくする（二度押しで二重に動かさない）。読み上げでは「実行中」と伝える
+                    // 追加直後は下の「今すぐ試す」が同じ働きなので、同じボタンを二つ並べない
                     TileAction("試す", Modifier.weight(1f), enabled = !testing, description = if (testing) "「${macro.name}」を実行中" else "「${macro.name}」を試す") { onTest() }
                     TileAction("編集", Modifier.weight(1f), description = "「${macro.name}」を編集") { onEdit() }
+                } else {
+                    TileAction("編集", description = "「${macro.name}」を編集") { onEdit() }
                 }
                 if (justAdded) {
                     // 追加直後だけ、その場で体感できる主ボタンを出す（C-4）

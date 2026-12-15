@@ -281,7 +281,7 @@ object Engine {
         if (backgroundBlocked) return AiOutcome(null, null, needsForeground = true)
         // 端末AIが「モデルの準備が必要」で止まった時は、準備の場所を案内する
         val note = if (store.onDeviceAiError.contains("未ダウンロード"))
-            "端末AIのモデルが未ダウンロードです。カスタマイズ画面の「端末AI」で準備できます" else null
+            "端末AIのモデルが未ダウンロードです。設定の「端末AI」で準備できます" else null
         return AiOutcome(null, note)
     }
 
@@ -565,6 +565,7 @@ object Engine {
         var done = 0
         var waiting = 0
         var aiPending = false
+        var skippedWait = false
         val failures = mutableListOf<String>()
         var deferred: StepResult.Deferred? = null
         try {
@@ -601,7 +602,11 @@ object Engine {
                         StepResult.Failed("端末で実行できませんでした")
                     }
                     when (result) {
-                        StepResult.Done -> done++
+                        StepResult.Done -> {
+                            done++
+                            // 「今すぐ試す」は待ちで止まらせない。本番の発火では、指定どおり待つ
+                            if (manual && item.type == ActionType.WAIT) skippedWait = true
+                        }
                         StepResult.WaitingForTap -> waiting++
                         StepResult.WaitingForAi -> {
                             aiAnswer = null
@@ -636,13 +641,18 @@ object Engine {
             } else it } }
         }
         val reason = failures.distinct().joinToString("／")
+        fun noted(detail: String): String = when {
+            !skippedWait -> detail
+            detail.isBlank() -> "試しなので、待ち時間は飛ばしました"
+            else -> "試しなので、待ち時間は飛ばしました。$detail"
+        }
         return when {
             failures.isNotEmpty() && (done > 0 || waiting > 0) ->
-                recordRun(context, macro, "partial", (if (aiPending) "$AI_TAP_REASON " else if (waiting > 0) "一部は通知から開けます。 " else "") + reason)
-            failures.isNotEmpty() -> recordRun(context, macro, "fail", reason)
-            waiting > 0 -> recordRun(context, macro, "ready", if (aiPending) AI_TAP_REASON else "通知をタップすると開きます")
-            done > 0 -> recordRun(context, macro, "ok", "実行しました ✓")
-            else -> recordRun(context, macro, "skip", "実行できる動作がありません")
+                recordRun(context, macro, "partial", noted((if (aiPending) "$AI_TAP_REASON " else if (waiting > 0) "一部は通知から開けます。 " else "") + reason))
+            failures.isNotEmpty() -> recordRun(context, macro, "fail", noted(reason))
+            waiting > 0 -> recordRun(context, macro, "ready", noted(if (aiPending) AI_TAP_REASON else "通知をタップすると開きます"))
+            done > 0 -> recordRun(context, macro, "ok", if (skippedWait) "試しなので、待ち時間は飛ばしました" else "実行しました ✓")
+            else -> recordRun(context, macro, "skip", noted("実行できる動作がありません"))
         }
     }
 
@@ -837,11 +847,14 @@ object Engine {
         ActionType.LOCATION_NOTIFY, ActionType.WEATHER_NOTIFY -> locationNotification(context, macro, item.type == ActionType.WEATHER_NOTIFY, manual)
         ActionType.WAIT -> {
             val seconds = Logic.waitSeconds(item.param)
-            if (Logic.waitUsesAlarm(item.param)) {
-                StepResult.Deferred(item.param.ifBlank { "30秒" }, seconds)
-            } else {
-                delay(seconds * 1_000)
-                StepResult.Done
+            when {
+                // 試し実行は「今」確かめるためのもの。5分や20分をその場で待たせない
+                manual -> StepResult.Done
+                Logic.waitUsesAlarm(item.param) -> StepResult.Deferred(item.param.ifBlank { "30秒" }, seconds)
+                else -> {
+                    delay(seconds * 1_000)
+                    StepResult.Done
+                }
             }
         }
         ActionType.WEB_REQUEST -> {

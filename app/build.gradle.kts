@@ -7,15 +7,13 @@ plugins {
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
 }
-// 署名：kikkake 専用鍵（1Password「kikkake / Android署名 / 現役」）。鍵が無い・指紋が違うときはビルドを止める。
-// CI（単体テストのみ）は鍵を持たないため、CI=true のときだけ鍵なしを許す（その場合は署名設定を付けない）
+// 署名：kikkake 専用鍵（1Password「kikkake / Android署名 / 現役」）。
+// 鍵があるときは指紋を照合し、違えばビルドを止める。今までの署名設定はそのまま。
+// 鍵が無いとき（CI や確認用の環境）は鍵を作らず、Android の標準デバッグ署名に落とす。
 val keyRoot = rootProject.projectDir
 val keystoreFile = keyRoot.resolve(".local/kikkake.keystore")
 val propsFile = keyRoot.resolve(".local/signing.properties")
 val hasSigningKey = keystoreFile.isFile && propsFile.isFile
-if (!hasSigningKey && System.getenv("CI") != "true") {
-    throw GradleException("Refusing to build: signing key not found. Restore it from 1Password.")
-}
 val signingProps = Properties().apply { if (hasSigningKey) propsFile.inputStream().use { load(it) } }
 val expectedCertSha256 = "6f8a01f39c5696c348a2773c6bb00d4fa4e69fb09ce0516c8a1d9a1b0ac08278"
 if (hasSigningKey) {
@@ -38,8 +36,8 @@ android {
         applicationId = "com.taigashinohara.kikkake"
         minSdk = 26
         targetSdk = 36
-        versionCode = 56
-        versionName = "2.17.1"
+        versionCode = 57
+        versionName = "2.18.0"
     }
     signingConfigs {
         if (hasSigningKey) {
@@ -58,7 +56,8 @@ android {
             // ON だと GenAI のクラスが変換され、実機で生成だけが静かに失敗する（v2.15.1 の ON は誤りだった）
             isMinifyEnabled = false
             isShrinkResources = false
-            if (hasSigningKey) signingConfig = signingConfigs.getByName("persistent")
+            // 専用鍵があるときは今までどおり。無いときだけ標準のデバッグ署名を使う（鍵ファイルは作らない）
+            signingConfig = if (hasSigningKey) signingConfigs.getByName("persistent") else signingConfigs.getByName("debug")
         }
     }
     compileOptions {

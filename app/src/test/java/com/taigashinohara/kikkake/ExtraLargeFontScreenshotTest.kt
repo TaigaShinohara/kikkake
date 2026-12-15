@@ -20,7 +20,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
 // 最大級の文字サイズ（fontScale 2.0）でも、見出し・ボタン・タイルの文字が切れないことの回帰検知。
-// 1.3 倍は LargeFontScreenshotTest が受け持つ。ここは画面遷移が要るマイセットも含めて撮る
+// 1.3 倍は LargeFontScreenshotTest が受け持つ。ここは画面遷移が要るつくったものも含めて撮る
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], qualifiers = "w411dp-h891dp")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -51,7 +51,7 @@ class ExtraLargeFontScreenshotTest {
     @Test
     fun myset_xl() {
         setApp(withMacros = true)
-        rule.onNodeWithText("マイセット", substring = true).performClick()
+        rule.onNodeWithText("つくったもの", substring = true).performClick()
         rule.waitForIdle()
         shot("myset_xl.png")
     }

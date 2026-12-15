@@ -38,7 +38,7 @@ class WizardAiFlowTest {
         seedTestData(ctx, onboardingDone = true, withMacros = false)
         if (restoration != null) restoration.setContent { KikkakeTestTheme { KikkakeApp() } }
         else rule.setContent { KikkakeTestTheme { KikkakeApp() } }
-        rule.onNodeWithText("マイセット", substring = true).performClick()
+        rule.onNodeWithText("つくったもの", substring = true).performClick()
         rule.onNodeWithText("＋ つくる").performClick()
         rule.onNodeWithText("いつ動かす？").assertIsDisplayed()
     }
@@ -119,7 +119,7 @@ class WizardAiFlowTest {
             onDeviceAiCheckedAt = System.currentTimeMillis()
         }
         rule.setContent { KikkakeTestTheme { KikkakeApp() } }
-        rule.onNodeWithText("マイセット", substring = true).performClick()
+        rule.onNodeWithText("つくったもの", substring = true).performClick()
         rule.onNodeWithText("＋ つくる").performClick()
         rule.onNodeWithText("ことばで作る").assertIsDisplayed()
         rule.onNodeWithText("例：22時にマナーモードにして画面を暗く").performTextInput("朝7時に天気を教えて")
@@ -140,8 +140,8 @@ class WizardAiFlowTest {
         restoration.setContent {
             androidx.compose.runtime.CompositionLocalProvider(LocalInlineDialogs provides true) { KikkakeTestTheme { KikkakeApp() } }
         }
-        rule.onNodeWithText("マイセット", substring = true).performClick()
-        rule.onNodeWithText("カスタマイズ").performClick()
+        rule.onNodeWithText("つくったもの", substring = true).performClick()
+        rule.onNodeWithText("設定").performClick()
         rule.onNodeWithText("読み込み").performScrollTo().performClick()
         rule.onNodeWithText("自動化を読み込む").assertIsDisplayed()
         rule.onNode(hasSetTextAction()).performTextInput("[貼り付け途中]")

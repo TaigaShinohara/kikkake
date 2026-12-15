@@ -76,7 +76,7 @@ class FeedStateTest {
         seed(withMacros = false)
         rule.setContent { KikkakeTestTheme { KikkakeApp() } }
         scrollAndExpand()
-        rule.onNodeWithText("マイセット（0件）").performClick()
+        rule.onNodeWithText("つくったもの（0件）").performClick()
         rule.onNodeWithText("← フィード").performClick()
         assertFeedRestored()
     }
@@ -115,7 +115,7 @@ class FeedStateTest {
         // 見本マクロ「見すぎストッパー」（id=1）を実行中にしておく
         assertTrue(TestRuns.start(1L) { gate.await(); "おわったよ" })
         rule.setContent { KikkakeTestTheme { KikkakeApp() } }
-        rule.onNodeWithText("マイセット", substring = true).performClick()
+        rule.onNodeWithText("つくったもの", substring = true).performClick()
         rule.onNodeWithContentDescription("「見すぎストッパー」を実行中").assertIsNotEnabled()
         // 別の自動化は押せる
         rule.onNodeWithContentDescription("「充電完了のお知らせ」を試す").assertIsEnabled()

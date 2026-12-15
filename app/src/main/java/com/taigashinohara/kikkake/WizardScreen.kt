@@ -190,6 +190,7 @@ fun WizardScreen(
                 1 -> {
                     draftEntry()
                     Text("いつ動かす？", fontWeight = FontWeight.Bold, fontSize = 18.sp, color = Palette.Pink)
+                    Text("迷ったら、今選ばれているもののままで「次へ」を押してね。", color = Palette.InkSoft, fontSize = 14.sp, lineHeight = 22.sp)
                     TriggerGroups.forEach { g ->
                         Text(g, fontWeight = FontWeight.Bold, fontSize = 14.sp, color = Palette.InkSoft)
                         TriggerType.values().filter { it.group == g }.forEach { t ->
@@ -395,7 +396,7 @@ private fun TriggerDetailEditor(
                 UseHereButton(llPart.isNotBlank(), onMessage) { lat, lng -> onParam("$mode@$lat,$lng@$placeName") }
                 OutlinedTextField(value = placeName, onValueChange = { onParam("$mode@$llPart@$it") }, label = { Text("場所の名前（例：家）") }, modifier = Modifier.fillMaxWidth(), singleLine = true, shape = RoundedCornerShape(24.dp), colors = OutlinedTextFieldDefaults.colors(focusedContainerColor = Palette.InputFace, unfocusedContainerColor = Palette.InputFace, focusedBorderColor = Palette.Pink, unfocusedBorderColor = Palette.Line, focusedLabelColor = Palette.Pink, unfocusedLabelColor = Palette.InkSoft, focusedTextColor = Palette.Ink, unfocusedTextColor = Palette.Ink))
                 if (llPart.isBlank()) Text("場所が決まらないと動きません", color = Palette.Orange, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                Text("バックグラウンド監視で検出します（半径200m）", color = Palette.InkSoft, fontSize = 13.sp)
+                Text("画面を閉じても、この場所の出入りを見ます（半径200m）", color = Palette.InkSoft, fontSize = 13.sp)
             }
             TriggerType.BATTERY_LOW -> {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -403,7 +404,7 @@ private fun TriggerDetailEditor(
                         Chip(v, param == v, Palette.Pink, onClick = { onParam(v) })
                     }
                 }
-                Text("バックグラウンド監視が必要です", color = Palette.InkSoft, fontSize = 13.sp)
+                Text("画面を閉じても動かすには、見守る設定が要ります", color = Palette.InkSoft, fontSize = 13.sp)
             }
             TriggerType.BATTERY_RISES -> {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -411,7 +412,7 @@ private fun TriggerDetailEditor(
                         Chip(v, param == v, Palette.Pink, onClick = { onParam(v) })
                     }
                 }
-                Text("バックグラウンド監視が必要です", color = Palette.InkSoft, fontSize = 13.sp)
+                Text("画面を閉じても動かすには、見守る設定が要ります", color = Palette.InkSoft, fontSize = 13.sp)
             }
             TriggerType.WIFI_CONNECTED -> {
                 OutlinedTextField(value = param, onValueChange = onParam, label = { Text("家のWi-Fi名（空なら、どのWi-Fiでも）") }, modifier = Modifier.fillMaxWidth(), singleLine = true, shape = RoundedCornerShape(24.dp), colors = OutlinedTextFieldDefaults.colors(focusedContainerColor = Palette.InputFace, unfocusedContainerColor = Palette.InputFace, focusedBorderColor = Palette.Pink, unfocusedBorderColor = Palette.Line, focusedLabelColor = Palette.InkSoft, unfocusedLabelColor = Palette.InkSoft, focusedTextColor = Palette.Ink, unfocusedTextColor = Palette.Ink))
@@ -423,7 +424,7 @@ private fun TriggerDetailEditor(
                     Text("名前で見分けるには「正確な位置情報」の許可が要ります。保存後の案内で許可できます（空のままなら今でも動きます）", color = Palette.InkSoft, fontSize = 13.sp)
                 }
                 Text("Wi-Fiそのものにつながったときに動きます。ネットの本線がモバイルのままでも見ます。", color = Palette.InkSoft, fontSize = 13.sp)
-                Text("バックグラウンド監視が必要です", color = Palette.InkSoft, fontSize = 13.sp)
+                Text("画面を閉じても動かすには、見守る設定が要ります", color = Palette.InkSoft, fontSize = 13.sp)
             }
             TriggerType.BLUETOOTH -> {
                 Text("つながったら動かす機器（選ばなければ全部）", color = Palette.Ink, fontWeight = FontWeight.Bold, fontSize = 15.sp)
@@ -451,7 +452,7 @@ private fun TriggerDetailEditor(
                 Box(Modifier.fillMaxWidth().pressable { onOpenPicker("trigger") }.glass(20, Palette.GlassCard).padding(16.dp)) {
                     Text(if (selLabel != null) "対象のアプリ：$selLabel（タップで変更）" else "アプリを選ぶ（必須）", fontWeight = FontWeight.Bold, color = Palette.Pink, fontSize = 15.sp)
                 }
-                Text("バックグラウンド監視が必要です", color = Palette.InkSoft, fontSize = 13.sp)
+                Text("画面を閉じても動かすには、見守る設定が要ります", color = Palette.InkSoft, fontSize = 13.sp)
             }
             TriggerType.NOTIFICATION_POSTED -> {
                 val npkg = param.substringBefore("|")
@@ -483,7 +484,7 @@ private fun TriggerDetailEditor(
                         Chip(label, param == v, Palette.Pink, onClick = { onParam(v) })
                     }
                 }
-                Text("バックグラウンド監視が必要です", color = Palette.InkSoft, fontSize = 13.sp)
+                Text("画面を閉じても動かすには、見守る設定が要ります", color = Palette.InkSoft, fontSize = 13.sp)
             }
             else -> {}
         }

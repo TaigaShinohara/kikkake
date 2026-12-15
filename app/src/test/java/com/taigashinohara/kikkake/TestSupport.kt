@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
@@ -14,8 +15,11 @@ import androidx.compose.ui.graphics.Color
 // MainActivity のテーマ構成をそのまま再現し、テストから本物の画面を描く。
 
 @Composable
-fun KikkakeTestTheme(content: @Composable () -> Unit) {
-    MaterialTheme(colorScheme = lightColorScheme(primary = Palette.Pink, background = Palette.Paper, surface = Palette.CardWhite)) {
+fun KikkakeTestTheme(dark: Boolean = false, content: @Composable () -> Unit) {
+    Palette.applyDark(dark)
+    val scheme = if (dark) darkColorScheme(primary = Palette.Pink, background = Palette.Paper, surface = Palette.CardWhite)
+        else lightColorScheme(primary = Palette.Pink, background = Palette.Paper, surface = Palette.CardWhite)
+    MaterialTheme(colorScheme = scheme) {
         Surface(Modifier.fillMaxSize(), color = Color.Transparent) {
             Box(Modifier.fillMaxSize()) { AppBackground(); content() }
         }

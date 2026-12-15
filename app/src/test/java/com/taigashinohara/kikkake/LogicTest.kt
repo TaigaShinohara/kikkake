@@ -76,8 +76,11 @@ class LogicTest {
         // タイル要約は「きっかけ → 最初の動作 ほかN件」だけ。動作の文面（薬を飲む等）は出さない
         val m = Macro(1, "test", TriggerType.CHARGING_START, "", listOf(ActionItem(ActionType.NOTIFICATION, "薬を飲む"), ActionItem(ActionType.VIBRATE), ActionItem(ActionType.FLASHLIGHT)), ConstraintType.NONE)
         val s = Logic.tileSummary(m)
-        assertTrue(s.contains("充電開始")); assertTrue(s.contains("通知を出す")); assertTrue(s.contains("＋2"))
+        assertTrue(s.contains("充電開始")); assertTrue(s.contains("通知、ほか2つ"))
         assertFalse(s.contains("薬を飲む"))
+        val waited = Logic.tileSummary(Macro(3, "休", TriggerType.APP_LAUNCH, "x", listOf(ActionItem(ActionType.WAIT, "5分"), ActionItem(ActionType.VIBRATE), ActionItem(ActionType.SPEAK, "休んで"))))
+        assertTrue(waited.contains("5分後に振動、ほか1つ"))
+        assertFalse(waited.contains("休んで"))
     }
     @Test fun summary_includesMessageParam() {
         val m = Macro(1, "test", TriggerType.TIME, "07:00", listOf(ActionItem(ActionType.NOTIFICATION, "薬を飲む")))
