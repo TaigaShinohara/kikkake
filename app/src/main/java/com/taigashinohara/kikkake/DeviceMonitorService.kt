@@ -195,13 +195,13 @@ class DeviceMonitorService : Service() {
 
     private fun startMonitoringNotification(withLocation: Boolean): Boolean {
         val manager = getSystemService(NotificationManager::class.java)
-        manager.createNotificationChannel(NotificationChannel(CHANNEL, "端末の変化を監視", NotificationManager.IMPORTANCE_LOW))
+        manager.createNotificationChannel(NotificationChannel(CHANNEL, "画面を閉じても見守る", NotificationManager.IMPORTANCE_LOW))
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
         val stop = PendingIntent.getService(this, 0, Intent(this, DeviceMonitorService::class.java).setAction(STOP), PendingIntent.FLAG_IMMUTABLE)
         val needsLocation = MacroStore(this).load().any { it.enabled && (it.trigger == TriggerType.LOCATION || Logic.needsWifiName(it)) }
         fun notification(blind: Boolean) = NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_stat_kikkake)
-            .setContentTitle(if (blind) "位置情報は見ていません" else "きっかけが端末の変化を監視しています")
+            .setContentTitle(if (blind) "位置情報は見ていません" else "きっかけが、画面を閉じても見守っています")
             .setContentText(if (blind) "場所やWi-Fi名の自動化には「常に許可」が必要です" else null)
             .setContentIntent(open)
             .setOngoing(true)

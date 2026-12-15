@@ -58,10 +58,13 @@ class ScreenFlowTest {
 
     @Test
     fun firstLaunch_showsFeedWithTrialCard() {
-        // v2.7.0：初回でも講義を挟まずフィード直行。先頭に試し置きカードが出る（C-2）
+        // 初回は困りごとだけ。例の一覧と「つくったもの」は、選ぶまで出さない
         setApp(onboardingDone = false, withMacros = false)
         rule.onNodeWithText("困りごとを1つ選んでね", substring = true).assertIsDisplayed()
         rule.onNodeWithText("電池の減りが気になる", substring = true).assertIsDisplayed()
+        rule.onNodeWithText("動画の休憩リマインダー").assertDoesNotExist()
+        rule.onNodeWithText("つくったもの", substring = true).assertDoesNotExist()
+        rule.onNodeWithText("使い方").assertIsDisplayed()
     }
 
     @Test
@@ -71,17 +74,17 @@ class ScreenFlowTest {
         val ctx = ApplicationProvider.getApplicationContext<Context>()
         // 許可ガイドの出現は保存より遅れることがある。先に「ガイドか着地後のボタン」のどちらかが出るまで待ち、ガイドが出たら閉じてから着地を確認する
         rule.waitUntil(timeoutMillis = 5_000) {
-            rule.onAllNodesWithText("あとで").fetchSemanticsNodes().isNotEmpty() ||
+            rule.onAllNodesWithText("閉じる").fetchSemanticsNodes().isNotEmpty() ||
                 rule.onAllNodesWithText("今すぐ試す", substring = true).fetchSemanticsNodes().isNotEmpty()
         }
-        if (rule.onAllNodesWithText("あとで").fetchSemanticsNodes().isNotEmpty()) {
-            rule.onNodeWithText("あとで").performClick()
+        if (rule.onAllNodesWithText("閉じる").fetchSemanticsNodes().isNotEmpty()) {
+            rule.onNodeWithText("閉じる").performClick()
             rule.waitUntil(timeoutMillis = 5_000) {
                 rule.onAllNodesWithText("今すぐ試す", substring = true).fetchSemanticsNodes().isNotEmpty()
             }
         }
         check(MacroStore(ctx).load().any { it.name == "電池節約" })
-        // 着地したマイセットで、追加直後の主ボタン「今すぐ試す」が見えること（C-4）
+        // 着地したつくったもので、追加直後の主ボタン「今すぐ試す」が見えること（C-4）
         // v2.13.4 でタイルが縦に伸び、ボタンが画面の下に回ることがあるため、一覧を下へ送ってから判定する
         rule.onAllNodes(hasScrollAction()).onFirst().performTouchInput { swipeUp() }
         rule.onNodeWithText("今すぐ試す", substring = true).performScrollTo().assertIsDisplayed()
@@ -89,19 +92,30 @@ class ScreenFlowTest {
     }
 
     @Test
-    fun trialUnknownDoesNotInstallNightMode() {
+    fun browseExamples_keepsTrialOpenAndInstallsNothing() {
         setApp(onboardingDone = false, withMacros = false)
-        rule.onNodeWithText("まだわからない", substring = true).performClick()
+        rule.onNodeWithText("ほかの例を見る").performClick()
+        rule.onNodeWithText("動画の休憩リマインダー").assertIsDisplayed()
         val ctx = ApplicationProvider.getApplicationContext<Context>()
-        org.junit.Assert.assertTrue(MacroStore(ctx).load().none { it.name == "夜の静かモード" })
-        org.junit.Assert.assertTrue(StateStore(ctx).trialDone)
+        org.junit.Assert.assertTrue(MacroStore(ctx).load().isEmpty())
+        org.junit.Assert.assertFalse(StateStore(ctx).trialDone)
+    }
+
+    @Test
+    fun help_openedFromFeed_returnsToFeed() {
+        setApp(onboardingDone = true, withMacros = false)
+        rule.onNodeWithText("使い方").performClick()
+        rule.onNodeWithText("困ったときは").assertIsDisplayed()
+        rule.onNodeWithText("← もどる").performClick()
+        rule.onNodeWithText("動画の休憩リマインダー").assertIsDisplayed()
+        rule.onNodeWithText("← フィード").assertDoesNotExist()
     }
 
     @Test
     fun myset_showsTilesWithActions() {
         setApp(onboardingDone = true, withMacros = true)
-        // v2.6.0：起動直後はフィード（ホーム）。フロートボタンからマイセットへ
-        rule.onNodeWithText("マイセット", substring = true).performClick()
+        // v2.6.0：起動直後はフィード（ホーム）。フロートボタンからつくったものへ
+        rule.onNodeWithText("つくったもの", substring = true).performClick()
         rule.onNodeWithText("見すぎストッパー", substring = true).assertIsDisplayed()
         // タイルの操作ラベル（v2.2.5 で自動縮小に差し替えた所）が描かれていること
         rule.onAllNodesWithText("試す").onFirst().assertIsDisplayed()
@@ -113,22 +127,22 @@ class ScreenFlowTest {
     @Test
     fun wizard_delete_livesInEditStep3() {
         setApp(onboardingDone = true, withMacros = true)
-        rule.onNodeWithText("マイセット", substring = true).performClick()
+        rule.onNodeWithText("つくったもの", substring = true).performClick()
         // 1つ目のタイル（見すぎストッパー）の「編集」から入る
         rule.onAllNodesWithText("編集").onFirst().performClick()
         rule.onNodeWithText("いつ動かす？").assertIsDisplayed()
         rule.onNodeWithText("次へ").performClick()
         rule.onNodeWithText("次へ").performClick()
-        // Step3に削除導線があり、押すとマイセットへ戻ってタイルが消える
+        // Step3に削除導線があり、押すとつくったものへ戻ってタイルが消える
         rule.onNodeWithText("この自動化を削除する").performScrollTo().performClick()
-        rule.waitUntil(timeoutMillis = 5_000) { rule.onAllNodesWithText("マイセット").fetchSemanticsNodes().isNotEmpty() }
+        rule.waitUntil(timeoutMillis = 5_000) { rule.onAllNodesWithText("つくったもの").fetchSemanticsNodes().isNotEmpty() }
         rule.onAllNodesWithText("見すぎストッパー").fetchSemanticsNodes().isEmpty()
     }
 
     @Test
     fun myset_golden() {
         setApp(onboardingDone = true, withMacros = true)
-        rule.onNodeWithText("マイセット", substring = true).performClick()
+        rule.onNodeWithText("つくったもの", substring = true).performClick()
         rule.onNodeWithText("見すぎストッパー", substring = true).assertIsDisplayed()
         rule.onRoot().captureRoboImage(File("src/test/screenshots/myset.png"))
     }
@@ -136,8 +150,8 @@ class ScreenFlowTest {
     @Test
     fun wizard_reachesStep3WithConstraintChips() {
         setApp(onboardingDone = true, withMacros = false)
-        // 「＋ つくる」はマイセット側にある
-        rule.onNodeWithText("マイセット", substring = true).performClick()
+        // 「＋ つくる」はつくったもの側にある
+        rule.onNodeWithText("つくったもの", substring = true).performClick()
         rule.onNodeWithText("＋ つくる").performClick()
         rule.onNodeWithText("いつ動かす？").assertIsDisplayed()
         rule.onAllNodesWithText("時刻", substring = true).onFirst().performClick()
@@ -157,7 +171,7 @@ class ScreenFlowTest {
         MacroStore(ctx).save(listOf(Macro(4, "順序確認", TriggerType.TIME, "22:00", actions, enabled = false)))
         val restoration = StateRestorationTester(rule)
         restoration.setContent { KikkakeTestTheme { KikkakeApp() } }
-        rule.onNodeWithText("マイセット", substring = true).performClick()
+        rule.onNodeWithText("つくったもの", substring = true).performClick()
         rule.onNodeWithText("編集").performClick()
         rule.onNodeWithText("次へ").performClick()
         rule.onNodeWithText("前半").performTextReplacement("開始")
@@ -190,13 +204,15 @@ class ScreenFlowTest {
 
     @Test
     fun myset_customize_absorbsSettings() {
-        // v2.12.0：設定関連はカスタマイズ画面へ集約。マイセットには置かない
+        // v2.12.0：設定関連はカスタマイズ画面へ集約。つくったものには置かない
         setApp(onboardingDone = true, withMacros = true)
-        rule.onNodeWithText("マイセット", substring = true).performClick()
-        rule.onNodeWithText("カスタマイズ").assertIsDisplayed()
+        rule.onNodeWithText("つくったもの", substring = true).performClick()
+        rule.onNodeWithText("設定").assertIsDisplayed()
         rule.onNodeWithText("その他の設定").assertDoesNotExist()
-        rule.onNodeWithText("カスタマイズ").performClick()
-        rule.onNodeWithText("AIに聞く の設定").assertIsDisplayed()
+        rule.onNodeWithText("設定").performClick()
+        rule.onNodeWithText("画面を閉じても見守る").assertIsDisplayed()
+        rule.onNodeWithText("ふだんは使わなくて大丈夫", substring = true).assertIsDisplayed()
+        rule.onNodeWithText("AIに聞く").assertIsDisplayed()
         rule.onNodeWithText("データの管理").performScrollTo().assertIsDisplayed()
         rule.onNodeWithText("書き出し").assertIsDisplayed()
         rule.onNodeWithText("読み込み").assertIsDisplayed()
@@ -204,9 +220,9 @@ class ScreenFlowTest {
 
     @Test
     fun myset_bookmarks_reachable() {
-        // v2.12.0：ブックマークへマイセットからも行ける
+        // v2.12.0：ブックマークへつくったものからも行ける
         setApp(onboardingDone = true, withMacros = true)
-        rule.onNodeWithText("マイセット", substring = true).performClick()
+        rule.onNodeWithText("つくったもの", substring = true).performClick()
         rule.onNodeWithText("ブックマーク", substring = true).performClick()
         rule.onNodeWithText("まだブックマークがないよ", substring = true).assertIsDisplayed()
     }
@@ -224,12 +240,12 @@ class ScreenFlowTest {
         // 追加の保存か、許可ガイドの表示のどちらかが起きるまで待つ（ガイドは少し遅れて出ることがある）
         val ctx = ApplicationProvider.getApplicationContext<Context>()
         rule.waitUntil(timeoutMillis = 5_000) {
-            rule.onAllNodesWithText("あとで").fetchSemanticsNodes().isNotEmpty() ||
+            rule.onAllNodesWithText("閉じる").fetchSemanticsNodes().isNotEmpty() ||
                 MacroStore(ctx).load().any { it.name == "夜の静かモード" }
         }
         // 許可ガイドが出ている環境では閉じてから、ホームにタイルが出たことを見る
-        if (rule.onAllNodesWithText("あとで").fetchSemanticsNodes().isNotEmpty()) {
-            rule.onNodeWithText("あとで").performClick()
+        if (rule.onAllNodesWithText("閉じる").fetchSemanticsNodes().isNotEmpty()) {
+            rule.onNodeWithText("閉じる").performClick()
         }
         // 部分一致だとスナックバーの文言（追加したよ！「夜の静かモード」）にも当たるため完全一致で探す
         rule.onNodeWithText("夜の静かモード").performScrollTo().assertIsDisplayed()
@@ -241,7 +257,7 @@ class ScreenFlowTest {
     fun wizardSaveOfCommandAsksBeforeKeepingIt() {
         setApp(onboardingDone = true, withMacros = false)
         val ctx = ApplicationProvider.getApplicationContext<Context>()
-        rule.onNodeWithText("マイセット", substring = true).performClick()
+        rule.onNodeWithText("つくったもの", substring = true).performClick()
         rule.onNodeWithText("＋ つくる").performClick()
         rule.onNodeWithText("次へ").performClick()
         rule.onNodeWithText("外す").performScrollTo().performClick()

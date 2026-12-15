@@ -35,7 +35,7 @@ fun ShortcutDraftCard(ai: OnDeviceAi, apps: List<AppEntry>?, onDraft: (ShortcutD
                 return@Column
             }
             if (current == OnDeviceStatus.NEEDS_DOWNLOAD) {
-                Text("マイセット → カスタマイズの「端末AI」でモデルを準備すると使えます", color = Palette.InkSoft, fontSize = 13.sp, lineHeight = 21.sp)
+                Text("つくったもの → 設定の「端末AI」でモデルを準備すると使えます", color = Palette.InkSoft, fontSize = 13.sp, lineHeight = 21.sp)
                 return@Column
             }
             OutlinedTextField(

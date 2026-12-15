@@ -211,19 +211,49 @@ object Logic {
         return if (actionPart == null) triggerPart else "$triggerPart → $actionPart"
     }
 
-    // タイルのチップ表示用に、きっかけ側と動作側を分けて返す（v2.13.2）。動作が無ければ actionPart は null
-    // アプリ名の括弧書き（アプリを開いたら（YouTube）等）はチップでは落とす。チップは短さが命で、詳しくは編集で見る
+    // タイルのチップ表示用に、きっかけ側と動作側を分けて返す。動作が無ければ actionPart は null
+    // 文面（通知の中身など）は出さない。待ちは「5分後に声」のように、次に何が起きるかを書く
     fun tileSummaryParts(m: Macro): Pair<String, String?> {
-        // 2列タイルでは括弧や「ほかN件」が途中で切れる。短い名前だけにして、意味が残るようにする
         val triggerPart = when (m.trigger) {
             TriggerType.TIME -> m.triggerParam.substringBefore("@").ifBlank { m.trigger.label }
             TriggerType.SUN_EVENT -> if (m.triggerParam.startsWith("sunrise")) "日の出" else "日の入り"
             else -> m.trigger.label
         }
-        val first = m.actions.firstOrNull()?.type?.label ?: return triggerPart to null
-        val extra = m.actions.size - 1
-        val actionPart = if (extra > 0) "$first＋$extra" else first
-        return triggerPart to actionPart
+        return triggerPart to tileActionPhrase(m.actions)
+    }
+
+    // タイルに出す動作の一言。最初が「少し待つ」なら、待ったあとに何が起きるかを先に見せる
+    fun tileActionPhrase(actions: List<ActionItem>): String? {
+        if (actions.isEmpty()) return null
+        val first = actions.first()
+        val lead = if (first.type == ActionType.WAIT) {
+            val after = actions.getOrNull(1)
+            val whenText = first.param.ifBlank { "少し" }
+            if (after == null) "${whenText}待つ" else "${whenText}後に${shortAction(after)}"
+        } else shortAction(first)
+        val consumed = if (first.type == ActionType.WAIT && actions.size > 1) 2 else 1
+        val extra = actions.size - consumed
+        return if (extra > 0) "$lead、ほか${extra}つ" else lead
+    }
+
+    fun shortAction(item: ActionItem): String = when (item.type) {
+        ActionType.NOTIFICATION -> "通知"
+        ActionType.SPEAK -> "声"
+        ActionType.RING -> "音"
+        ActionType.VIBRATE -> "振動"
+        ActionType.SILENT -> "マナー"
+        ActionType.SILENT_OFF -> "マナー解除"
+        ActionType.DND_ON -> "おやすみ"
+        ActionType.DND_OFF -> "おやすみ解除"
+        ActionType.BRIGHTNESS_DOWN -> "画面を暗く"
+        ActionType.BRIGHTNESS_UP -> "画面を明るく"
+        ActionType.VOLUME_UP -> "音量を上げる"
+        ActionType.VOLUME_DOWN -> "音量を下げる"
+        ActionType.MUSIC_PLAY, ActionType.MEDIA_PLAY_PAUSE -> "音楽"
+        ActionType.FLASHLIGHT -> "ライト"
+        ActionType.LAUNCH_APP -> "アプリを開く"
+        ActionType.WAIT -> "待つ"
+        else -> item.type.label
     }
 
     fun summary(m: Macro): String {

@@ -22,11 +22,11 @@ import org.robolectric.annotation.GraphicsMode
 @Config(sdk = [35], qualifiers = "w411dp-h891dp")
 class ScreenshotTest {
 
-    private fun shot(name: String, content: @Composable () -> Unit) {
+    private fun shot(name: String, dark: Boolean = false, content: @Composable () -> Unit) {
         val dir = File("src/test/screenshots")
         dir.mkdirs()
         captureRoboImage(file = File(dir, name)) {
-            KikkakeTestTheme { content() }
+            KikkakeTestTheme(dark = dark) { content() }
         }
     }
 
@@ -48,6 +48,26 @@ class ScreenshotTest {
     fun launch_feed_withTrialCard() {
         seedTestData(RuntimeEnvironment.getApplication(), onboardingDone = false, withMacros = false)
         shot("launch_feed_trial.png") { KikkakeApp() }
+    }
+
+    @Test
+    fun launch_feed_dark() {
+        seedTestData(RuntimeEnvironment.getApplication(), onboardingDone = true, withMacros = true)
+        shot("launch_feed_dark.png", dark = true) { KikkakeApp() }
+    }
+
+    @Test
+    fun launch_feed_trial_dark() {
+        seedTestData(RuntimeEnvironment.getApplication(), onboardingDone = false, withMacros = false)
+        shot("launch_feed_trial_dark.png", dark = true) { KikkakeApp() }
+    }
+
+    @Test
+    fun help_and_settings() {
+        shot("help.png") { HelpScreen(onBack = {}) }
+        shot("customize.png") {
+            CustomizeScreen(aiKeySet = false, onBack = {}, onOpenAiSettings = {}, onExport = {}, onOpenImport = {})
+        }
     }
 
     @Test

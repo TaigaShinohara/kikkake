@@ -12,7 +12,7 @@
 
 - パッケージ: com.taigashinohara.kikkake
 - 必要なもの：JDK 17 または 21（`scripts/find-jdk.sh` が自動で選ぶ。固定するなら `KIKKAKE_JAVA_HOME`）、Android SDK 35-36。Gradle 8.9 は wrapper で入る
-- ビルド: `./build.sh :app:assembleDebug`／リリース: `./build.sh :app:assembleRelease`（署名鍵 `.local/` が要る）
+- ビルド: `./build.sh :app:assembleDebug`／リリース: `./build.sh :app:assembleRelease`（専用鍵 `.local/` があればそれを使う。無ければ標準のデバッグ署名。Play へ出すときは専用鍵が要る）
 - テスト: `./run-tests.sh`（単体テスト＋スクショのゴールデン照合）、`./run-tests.sh record`（スクショ再記録）、`./run-tests.sh ci`（照合なし＝CI と同じ）。詳細は docs/VERIFICATION.md
 - ストア審査のリスク: docs/PLAY_POLICY_RISK_2026-12.md
 - 仕様: docs/SPEC.md ／ アート方針: docs/ART_DIRECTION.md ／ UIカタログ: docs/UI_CATALOG.md
@@ -22,7 +22,7 @@
 - 専用鍵（kikkake のみで使用）。Google Play App Signing を使い、この鍵はアップロード鍵として扱う。
 - 証明書 SHA-256：`6f8a01f39c5696c348a2773c6bb00d4fa4e69fb09ce0516c8a1d9a1b0ac08278`（`app/build.gradle.kts` で照合し、違えばビルドを止める）
 - 保管：1Password `Developer` 保管庫「kikkake / Android署名 / 現役」（鍵ファイル・パスワード・別名・指紋）
-- 手元の置き場：`.local/kikkake.keystore` と `.local/signing.properties`（Git対象外）。無ければビルドは止まる（CI の単体テストのみ鍵なしで動く）
+- 手元の置き場：`.local/kikkake.keystore` と `.local/signing.properties`（Git対象外）。あるときは指紋が違うとビルドを止める。無いときは鍵を作らず、標準のデバッグ署名に落とす
 - 別のマシンでは、1Password の項目から上の2ファイルを戻す（`op read "op://Developer/<項目ID>/keystore" --out-file .local/kikkake.keystore` など）
 
 ## ライセンス
