@@ -187,7 +187,7 @@ fun WizardScreen(
             }
         }
         Column(Modifier.weight(1f).verticalScroll(scroll), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-            Karakuri(t, param, actions, constraintName != ConstraintType.NONE.name, height = 108)
+            Karakuri(t, param, actions, ConstraintType.valueOf(constraintName), height = 108, preview = true)
             when (step) {
                 1 -> {
                     draftEntry()
@@ -202,7 +202,10 @@ fun WizardScreen(
                                 .then(if (selected) Modifier.border(2.dp, Palette.Pine, RoundedCornerShape(16.dp)) else Modifier)
                                 .padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Column(Modifier.weight(1f)) {
-                                    Text("${t.icon} ${t.label}", fontWeight = FontWeight.Bold, fontSize = 16.sp, color = Palette.Ink)
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        PartIcon(t.part, Palette.Pine, 19)
+                                        Text(t.label, fontWeight = FontWeight.Bold, fontSize = 16.sp, color = Palette.Ink)
+                                    }
                                     if (t.detail.isNotEmpty()) Text(t.detail, color = Palette.InkSoft, fontSize = 15.sp, lineHeight = 24.sp)
                                 }
                                 Box(Modifier.size(20.dp).border(if (selected) 6.dp else 1.dp, Palette.Pine, RoundedCornerShape(10.dp)))
@@ -218,7 +221,10 @@ fun WizardScreen(
                     actions.forEachIndexed { index, item ->
                         key(index, item.type) {
                             Column(Modifier.fillMaxWidth().panel(20, Palette.AmberBg).padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Text("${item.type.icon} ${item.type.label}", color = Palette.Amber, fontWeight = FontWeight.Bold)
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    PartIcon(item.type.part, Palette.Amber, 19)
+                                    Text(item.type.label, color = Palette.Amber, fontWeight = FontWeight.Bold)
+                                }
                                 if (item.type.detail.isNotEmpty()) Text(item.type.detail, color = Palette.InkSoft, fontSize = 14.sp)
                                 ActionDetailEditor(item, apps, onParam = { value ->
                                     onActions(actions.mapIndexed { i, action -> if (i == index) action.copy(param = value) else action })
@@ -248,7 +254,10 @@ fun WizardScreen(
                                 scope.launch { scroll.animateScrollTo(0) }
                             }.panel(20, Palette.CardWhite).padding(16.dp)) {
                                 Column {
-                                    Text("＋ ${action.icon} ${action.label}", fontWeight = FontWeight.Bold, color = Palette.Ink, fontSize = 15.sp)
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        PartIcon(action.part, Palette.Amber, 19)
+                                        Text("＋ ${action.label}", fontWeight = FontWeight.Bold, color = Palette.Ink, fontSize = 15.sp)
+                                    }
                                     if (action.detail.isNotEmpty()) Text(action.detail, color = Palette.InkSoft, fontSize = 14.sp)
                                 }
                             }
@@ -272,7 +281,7 @@ fun WizardScreen(
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         ConstraintType.values().forEach { c ->
                             val selected = constraintName == c.name
-                            Chip(c.label, selected, Palette.Brick, onClick = { onConstraint(c.name) }, fontSize = 13.sp, maxLines = 1)
+                            Chip(c.label, selected, Palette.Brick, onClick = { onConstraint(c.name) }, fontSize = 13.sp, part = c.part)
                         }
                     }
                     Text("平日だけ＝月〜金／夜だけ＝21時〜朝6時", color = Palette.InkSoft, fontSize = 13.sp)
@@ -291,21 +300,21 @@ fun WizardScreen(
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically, modifier = Modifier.horizontalScroll(rememberScrollState())) {
                                 // プレビューには生のパラメータ文字列（sunset@35.6,… や曜日コード）を出さず、読める形に整形する（v2.13.0）
                                 val trigLabel = when (t) {
-                                    TriggerType.SUN_EVENT -> "${t.icon} " + if (param.startsWith("sunrise")) "日の出" else "日の入り"
-                                    TriggerType.TIME -> { val days = Logic.timeDaysOf(param); val dayStr = if (days != null && days.size < 7) "・" + days.sorted().joinToString("") { d -> listOf("", "日", "月", "火", "水", "木", "金", "土")[d] } else ""; "${t.icon} ${t.label}（${param.substringBefore("@")}$dayStr）" }
-                                    TriggerType.LOCATION -> "${t.icon} ${t.label}" + (param.split("@").getOrNull(2)?.takeIf { it.isNotBlank() }?.let { "（$it）" } ?: "")
-                                    TriggerType.APP_LAUNCH, TriggerType.APP_CLOSED -> "${t.icon} ${t.label}" + (apps.firstOrNull { it.pkg == param }?.label?.let { "（$it）" } ?: "")
-                                    TriggerType.NOTIFICATION_POSTED -> { val inner = listOf(apps.firstOrNull { it.pkg == param.substringBefore("|") }?.label ?: "", param.substringAfter("|", "")).filter { it.isNotBlank() }.joinToString("・"); "${t.icon} ${t.label}" + if (inner.isNotBlank()) "（$inner）" else "" }
-                                    else -> "${t.icon} ${t.label}" + if (param.isNotBlank()) "（$param）" else ""
+                                    TriggerType.SUN_EVENT -> if (param.startsWith("sunrise")) "日の出" else "日の入り"
+                                    TriggerType.TIME -> { val days = Logic.timeDaysOf(param); val dayStr = if (days != null && days.size < 7) "・" + days.sorted().joinToString("") { d -> listOf("", "日", "月", "火", "水", "木", "金", "土")[d] } else ""; "${t.label}（${param.substringBefore("@")}$dayStr）" }
+                                    TriggerType.LOCATION -> t.label + (param.split("@").getOrNull(2)?.takeIf { it.isNotBlank() }?.let { "（$it）" } ?: "")
+                                    TriggerType.APP_LAUNCH, TriggerType.APP_CLOSED -> t.label + (apps.firstOrNull { it.pkg == param }?.label?.let { "（$it）" } ?: "")
+                                    TriggerType.NOTIFICATION_POSTED -> { val inner = listOf(apps.firstOrNull { it.pkg == param.substringBefore("|") }?.label ?: "", param.substringAfter("|", "")).filter { it.isNotBlank() }.joinToString("・"); t.label + if (inner.isNotBlank()) "（$inner）" else "" }
+                                    else -> t.label + if (param.isNotBlank()) "（$param）" else ""
                                 }
-                                Box(Modifier.clip(RoundedCornerShape(15.dp)).background(Palette.PineBg).padding(horizontal = 12.dp, vertical = 4.dp)) { Text(trigLabel, color = Palette.Pine, fontSize = 13.sp, fontWeight = FontWeight.Bold) }
+                                FeedChip(trigLabel, Palette.PineBg, Palette.Pine, t.part)
                                 Text("→", color = Palette.InkSoft)
                                 actions.forEach { item ->
-                                    val actLabel = "${item.type.icon} " + (if (item.type == ActionType.LAUNCH_APP && item.param.isNotBlank()) "${item.type.label}（${apps.firstOrNull { it.pkg == item.param }?.label ?: item.param.substringAfterLast('.')}）" else item.type.label)
-                                    Box(Modifier.clip(RoundedCornerShape(15.dp)).background(Palette.AmberBg).padding(horizontal = 12.dp, vertical = 4.dp)) { Text(actLabel, color = Palette.Amber, fontSize = 13.sp, fontWeight = FontWeight.Bold) }
+                                    val actLabel = if (item.type == ActionType.LAUNCH_APP && item.param.isNotBlank()) "${item.type.label}（${apps.firstOrNull { it.pkg == item.param }?.label ?: item.param.substringAfterLast('.')}）" else item.type.label
+                                    FeedChip(actLabel, Palette.AmberBg, Palette.Amber, item.type.part)
                                 }
                                 if (ConstraintType.valueOf(constraintName) != ConstraintType.NONE) {
-                                    Box(Modifier.clip(RoundedCornerShape(15.dp)).background(Palette.BrickBg).padding(horizontal = 12.dp, vertical = 4.dp)) { Text(ConstraintType.valueOf(constraintName).label, color = Palette.Brick, fontSize = 13.sp, fontWeight = FontWeight.Bold) }
+                                    FeedChip(ConstraintType.valueOf(constraintName).label, Palette.BrickBg, Palette.Brick, ConstraintType.valueOf(constraintName).part)
                                 }
                             }
                         }

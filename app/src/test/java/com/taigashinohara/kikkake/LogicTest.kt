@@ -8,12 +8,18 @@ import org.junit.Test
 import java.util.Calendar
 
 class LogicTest {
-    @Test fun artReflectsFirstActionAfterWaiting() {
-        val wait = ActionItem(ActionType.WAIT, "5分")
-        assertEquals(Mechanism.EMPTY, mechanism(emptyList()))
-        assertEquals(Mechanism.WHEEL, mechanism(listOf(wait)))
-        assertEquals(Mechanism.MOON, mechanism(listOf(wait, ActionItem(ActionType.SILENT))))
-        assertEquals(Mechanism.HORN, mechanism(listOf(ActionItem(ActionType.RING), ActionItem(ActionType.SPEAK))))
+    @Test fun artPreservesOrderAndChargeMeaning() {
+        assertEquals(Mechanism.TIMER, ActionType.WAIT.mechanism())
+        assertEquals(Mechanism.MOON, ActionType.SILENT.mechanism())
+        assertEquals(Mechanism.HORN, ActionType.SPEAK.mechanism())
+        assertEquals(ActionType.values().size, ActionType.values().map { it.part }.distinct().size)
+        assertEquals(TriggerType.values().size, TriggerType.values().map { it.part }.distinct().size)
+        assertNull(TriggerType.CHARGING_START.chargePercent("50%"))
+        assertNull(TriggerType.CHARGING_DONE.chargePercent(""))
+        assertEquals(100, TriggerType.BATTERY_RISES.chargePercent("100%"))
+        assertTrue(strokeAt(830f, 0) > 0 && strokeAt(830f, 1) == 0f)
+        assertTrue(strokeAt(1150f, 2) > 0 && strokeAt(1150f, 0) == 0f)
+        assertEquals(cycleMs(3), cycleMs(4))
     }
 
     @Test fun autoName_single() {
@@ -237,10 +243,9 @@ class LogicTest {
         assertTrue(Logic.nfcMatches("abcd", "ABCD"))
         assertFalse(Logic.nfcMatches("AAAA", "ABCD"))
         assertEquals("NFCタグをかざして覚えてください。", configurationError(TriggerType.NFC, "", listOf(ActionItem(ActionType.NOTIFICATION))))
-        assertTrue(helpTriggerExamples().first().startsWith(TriggerType.CHARGING_START.icon))
-        assertTrue(helpActionExamples()[0].startsWith(ActionType.NOTIFICATION.icon))
-        assertTrue(helpActionExamples()[1].startsWith(ActionType.SPEAK.icon))
-        assertFalse(helpActionExamples()[0].startsWith("🔔"))
+        assertEquals(TriggerType.CHARGING_START.part, helpTriggerExamples().first().first)
+        assertEquals(ActionType.NOTIFICATION.part, helpActionExamples()[0].first)
+        assertEquals(ActionType.SPEAK.part, helpActionExamples()[1].first)
         val batteryTile = Logic.tileSummary(Macro(2, "満充電", TriggerType.BATTERY_RISES, "100%", listOf(ActionItem(ActionType.RING, "ほめ言葉"))))
         assertFalse(batteryTile.contains("100%"))
         assertFalse(batteryTile.contains("ほめ言葉"))

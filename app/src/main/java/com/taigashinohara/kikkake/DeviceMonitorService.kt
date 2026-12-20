@@ -318,8 +318,8 @@ class DeviceMonitorService : Service() {
         private val mutableRunning = MutableStateFlow(false)
         val running = mutableRunning.asStateFlow()
 
-        fun refresh(context: Context, fromForeground: Boolean = true) {
-            PlaceFences.sync(context)
+        fun refresh(context: Context, fromForeground: Boolean = true, syncFences: Boolean = true) {
+            if (syncFences) PlaceFences.sync(context)
             val intent = Intent(context, DeviceMonitorService::class.java).putExtra(FROM_FOREGROUND, fromForeground)
             val enabled = StateStore(context).deviceMonitoringEnabled &&
                 MacroStore(context).load().any { it.enabled && it.trigger.needsDeviceMonitor }

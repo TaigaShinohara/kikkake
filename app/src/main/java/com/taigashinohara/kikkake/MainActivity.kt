@@ -183,17 +183,20 @@ fun TapTarget(onClick: () -> Unit, modifier: Modifier = Modifier, pressStyle: Bo
 
 // 選択チップ（選ぶ・切り替える丸い部品）。見た目と、支援機能に渡す役割・選択状態をここ1か所に集める
 @Composable
-fun Chip(
+internal fun Chip(
     label: String, selected: Boolean, accent: Color, onClick: () -> Unit,
-    horizontal: Dp = 16.dp, fontSize: TextUnit = TextUnit.Unspecified, maxLines: Int = Int.MAX_VALUE
+    horizontal: Dp = 16.dp, fontSize: TextUnit = TextUnit.Unspecified, maxLines: Int = Int.MAX_VALUE, part: Part? = null
 ) {
     TapTarget(onClick, Modifier.semantics { this.selected = selected }) {
-        Box(
+        Row(
             Modifier.clip(RoundedCornerShape(15.dp))
                 .background(if (selected) accent else Palette.Line)
-                .padding(horizontal = horizontal, vertical = 8.dp)
+                .padding(horizontal = horizontal, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)
         ) {
-            Text(label, color = if (selected) Palette.OnSolid else Palette.Ink, fontWeight = FontWeight.Bold, fontSize = fontSize, maxLines = maxLines)
+            val ink = if (selected) Palette.OnSolid else Palette.Ink
+            if (part != null) PartIcon(part, ink, 16)
+            Text(label, color = ink, fontWeight = FontWeight.Bold, fontSize = fontSize, maxLines = maxLines)
         }
     }
 }
@@ -226,7 +229,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         Engine.ensureChannel(this)
         lifecycleScope.launch(Dispatchers.IO) { StateStore(this@MainActivity).migrateAiKey() }
-        MonitorWorker.enqueue(this)
+        lifecycleScope.launch(Dispatchers.IO) { MonitorWorker.enqueue(applicationContext) }
         setContent {
             val dark = isSystemInDarkTheme()
             SideEffect { Palette.applyDark(dark) }
@@ -256,8 +259,9 @@ class MainActivity : ComponentActivity() {
     override fun onPostResume() {
         super.onPostResume()
         runTappedAi()
-        Engine.rescheduleAll(this)
-        DeviceMonitorService.refresh(this)
+        // rescheduleAll が位置情報も同期する。前景サービスの起動だけは復帰時に行う。
+        DeviceMonitorService.refresh(this, syncFences = false)
+        lifecycleScope.launch(Dispatchers.IO) { Engine.rescheduleAll(applicationContext) }
         refreshNfcReader(fromPostResume = true)
     }
 
@@ -592,6 +596,7 @@ private fun KikkakeScreens(snackbarHost: SnackbarHostState) {
     }
     var resumeTick by remember { mutableIntStateOf(0) }
     var highlightId by remember { mutableStateOf(-1L) }
+    var compact by rememberSaveable { mutableStateOf(false) }
     var pickerTarget by rememberSaveable { mutableStateOf("") }
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
@@ -615,6 +620,12 @@ private fun KikkakeScreens(snackbarHost: SnackbarHostState) {
     // 保存直後の許可案内（permGuide）が出ている間は待ち、閉じてから窓を出す（2つが重ならないように）
     // 確認ダイアログは回転・プロセス死をまたいで出したままにする
     var permGuide by rememberSaveable(stateSaver = MacroSaver) { mutableStateOf<Macro?>(null) }
+    LaunchedEffect(highlightId, screen, permGuide) {
+        if (screen == "home" && permGuide == null && highlightId != -1L) {
+            kotlinx.coroutines.delay(1800)
+            highlightId = -1L
+        }
+    }
     val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { resumeTick++ }
     var askedForNotifications by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(screen, macros, monitoringEnabled, permGuide) {
@@ -730,6 +741,7 @@ private fun KikkakeScreens(snackbarHost: SnackbarHostState) {
         if (wizard.editingId > 0 && macros.any { it.id == wizard.editingId }) {
             macros = store.update { list -> list.map { if (it.id == wizard.editingId) draft else it } }
             afterMacroChange(wizard.editingId)
+            highlightId = draft.id
             showPermGuideIfNeeded(draft)
             scope.launch { snackbarHost.showSnackbar("直したよ") }
         } else {
@@ -1026,11 +1038,17 @@ private fun KikkakeScreens(snackbarHost: SnackbarHostState) {
                     Spacer(Modifier.width(6.dp))
                     Text("ブックマーク" + if (bookmarks.isNotEmpty()) "（${bookmarks.size}）" else "", color = Palette.Link, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                 }
+                if (macros.size >= 5) {
+                    Text(if (compact) "装置を表示" else "一覧をコンパクトに",
+                        Modifier.pressable { compact = !compact }.tapTarget(), color = Palette.Link, fontWeight = FontWeight.Bold)
+                }
             }
             if (macros.isEmpty()) {
                 item {
                     Box(Modifier.fillMaxWidth().panel(20, Palette.PineBg).padding(20.dp)) {
                         Column {
+                            Karakuri(TriggerType.TIME, "", emptyList(), ConstraintType.NONE, height = 108, enabled = false)
+                            Spacer(Modifier.height(12.dp))
                             Text("まだありません", fontWeight = FontWeight.Bold, fontSize = 18.sp, color = Palette.Pine)
                             Text("例の一覧から1つ足すか、「＋ つくる」で作れます。", color = Palette.Ink, fontSize = 15.sp, lineHeight = 24.sp)
                         }
@@ -1039,7 +1057,7 @@ private fun KikkakeScreens(snackbarHost: SnackbarHostState) {
             }
             items(macros, key = { it.id }) { m ->
                 MacroTile(
-                    macro = m, highlighted = m.id == highlightId,
+                    macro = m, compact = compact && macros.size >= 5, highlighted = m.id == highlightId,
                     justAdded = m.id == tryNowId,
                     testing = m.id in testsRunning, run = pulses[m.id] ?: 0L,
                     onTryNow = { tryNowId = -1L; testWithConfirmation(m) },
@@ -1258,12 +1276,20 @@ Box(Modifier.clip(RoundedCornerShape(15.dp)).background(Palette.LinkBg).padding(
 fun TrialCard(onPick: (String) -> Unit, onBrowse: () -> Unit) {
     Box(Modifier.fillMaxWidth().panel(20, Palette.PineBg).padding(18.dp)) {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Karakuri(TriggerType.TIME, "22:00", listOf(ActionItem(ActionType.SILENT)), false, height = 116)
+            var demo by remember { mutableStateOf(0L) }
+            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Palette.CardWhite)
+                .pressable { demo++ }, horizontalAlignment = Alignment.CenterHorizontally) {
+                Karakuri(TriggerType.TIME, "22:00", listOf(ActionItem(ActionType.SILENT)), ConstraintType.NONE, height = 116, run = demo)
+                Text("見本を動かす", Modifier.tapTarget(), fontSize = 15.sp, color = Palette.Link, fontWeight = FontWeight.Bold)
+            }
             Text("はじめて？ 困りごとを1つ選んでね", fontWeight = FontWeight.Bold, fontSize = 17.sp, color = Palette.Pine)
             Text("ぴったりの自動化を1つ置きます。気に入らなければ、あとから消せます。", color = Palette.Ink, fontSize = 14.sp, lineHeight = 22.sp)
-            listOf("night" to "🌙 夜に音が鳴って困る", "battery" to "🔋 電池の減りが気になる").forEach { (key, label) ->
+            listOf("night" to "夜に音が鳴って困る", "battery" to "電池の減りが気になる").forEach { (key, label) ->
                 Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Palette.CardWhite).pressable { onPick(key) }.padding(horizontal = 16.dp, vertical = 13.dp)) {
-                    Text(label, fontWeight = FontWeight.Bold, fontSize = 15.sp, color = Palette.Ink)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        PartIcon(if (key == "night") Part.MOON else Part.LOW, Palette.Pine)
+                        Text(label, fontWeight = FontWeight.Bold, fontSize = 15.sp, color = Palette.Ink)
+                    }
                 }
             }
             Text("ほかの例を見る", color = Palette.InkSoft, fontWeight = FontWeight.Bold, fontSize = 14.sp, modifier = Modifier.clickable(role = Role.Button) { onBrowse() }.tapTarget().padding(horizontal = 4.dp))
@@ -1316,7 +1342,7 @@ fun rememberDayFeed(enabled: Boolean, macros: List<Macro>, refreshKey: Int): Day
 fun TodayStrip(text: String) {
     Box(Modifier.fillMaxWidth().panel(20, Palette.LinkBg)) {
         Row(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("🗓", fontSize = 15.sp)
+            PartIcon(Part.CALENDAR, Palette.Pine, 18)
             Spacer(Modifier.width(8.dp))
             Text(text, color = Palette.Ink, fontSize = 14.sp, lineHeight = 21.sp)
         }
@@ -1335,8 +1361,12 @@ fun FeedScreen(macros: List<Macro>, onUse: (Template) -> Unit, onOpenMySet: () -
     // 固定のせいで新しいストリップが画面の上に隠れてしまうため、そのときだけ先頭に合わせ直す（途中を見ているときは動かさない）
     val topKeys = dayFeed?.recommended?.map { it.macroName }
     val lastTopKeys = remember { arrayOf(topKeys) }
+    // 新しいキーで再計測される前の位置を見る。反映後には以前の先頭が下へ移動している。
+    val atStart by remember(listState) {
+        derivedStateOf { listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0 }
+    }
     if (lastTopKeys[0] != topKeys) {
-        if (listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0) listState.requestScrollToItem(0)
+        if (atStart) listState.requestScrollToItem(0)
         lastTopKeys[0] = topKeys
     }
     Box(Modifier.fillMaxSize().statusBarsPadding()) {
@@ -1494,14 +1524,12 @@ fun FeedCard(t: Template, index: Int, added: Boolean, onUse: () -> Unit, modifie
     val toggle = { if (expanded != null) onToggleExpanded() else localExpanded = !localExpanded }
     Box(modifier.fillMaxWidth().panel(20, Palette.CardWhite)) {
         Column {
-            Karakuri(t.trigger, t.param, t.actions, t.constraintType != ConstraintType.NONE)
+            Karakuri(t.trigger, t.param, t.actions, t.constraintType)
             Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             // v2.15.0：カードの主役を「機能名」から「使うとどうなるか（結果）」へ。頭に場面チップ（どこで効くか）、名前は小さい字で添える
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                val (sceneIcon, sceneLabel) = Logic.sceneOf(t)
-                Box(Modifier.clip(RoundedCornerShape(15.dp)).background(Palette.Line).padding(horizontal = 10.dp, vertical = 5.dp)) {
-                    Text("$sceneIcon $sceneLabel", color = Palette.InkSoft, fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1)
-                }
+            FlowRow(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                val (_, sceneLabel) = Logic.sceneOf(t)
+                FeedChip(sceneLabel, Palette.Line, Palette.InkSoft, t.trigger.part)
                 if (t.badge.isNotBlank()) {
                     Spacer(Modifier.width(8.dp))
                     // 推しの印。主ボタン（これを使う）と同じベタ塗りにすると、押せないボタンに見える
@@ -1530,14 +1558,14 @@ Box(Modifier.clip(RoundedCornerShape(15.dp)).background(if (bookmarked) Palette.
                 // 紹介文は「仕組み」の側へ移した（v2.15.0）。畳んだ状態の主役は結果の一文だけにする
                 if (t.note.isNotBlank()) Text(t.note, color = Palette.InkSoft, fontSize = 14.sp, lineHeight = 22.sp, style = TextStyle(lineBreak = LineBreak(LineBreak.Strategy.HighQuality, LineBreak.Strictness.Normal, LineBreak.WordBreak.Phrase)))
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    FeedChip("${t.trigger.icon} ${t.trigger.label}" + if (t.param.isNotBlank() && !t.param.contains(".") && t.trigger != TriggerType.LOCATION && t.trigger != TriggerType.SUN_EVENT) " ${t.param}" else "", Palette.PineBg, Palette.Pine)
+                    FeedChip(t.trigger.label + if (t.param.isNotBlank() && !t.param.contains(".") && t.trigger != TriggerType.LOCATION && t.trigger != TriggerType.SUN_EVENT) " ${t.param}" else "", Palette.PineBg, Palette.Pine, t.trigger.part)
                     t.actions.forEach { a ->
                         Text("→", color = Palette.InkSoft, fontSize = 13.sp, modifier = Modifier.padding(top = 5.dp))
-                        FeedChip("${a.type.icon} ${a.type.label}", Palette.AmberBg, Palette.Amber)
+                        FeedChip(a.type.label, Palette.AmberBg, Palette.Amber, a.type.part)
                     }
                     if (t.constraintType != ConstraintType.NONE) {
                         Text("＋", color = Palette.InkSoft, fontSize = 13.sp, modifier = Modifier.padding(top = 5.dp))
-                        FeedChip(t.constraintType.label, Palette.BrickBg, Palette.Brick)
+                        FeedChip(t.constraintType.label, Palette.BrickBg, Palette.Brick, t.constraintType.part)
                     }
                 }
                 if (t.trigger.needsDeviceMonitor) Text("画面を閉じても動かすには、見守る設定が要ります", color = Palette.InkSoft, fontSize = 13.sp)
@@ -1566,13 +1594,16 @@ Box(Modifier.clip(RoundedCornerShape(15.dp)).background(if (bookmarked) Palette.
 }
 
 @Composable
-fun FeedChip(text: String, bg: Color, fg: Color) {
-    Box(Modifier.clip(RoundedCornerShape(15.dp)).background(bg).padding(horizontal = 10.dp, vertical = 5.dp)) {
+internal fun FeedChip(text: String, bg: Color, fg: Color, part: Part? = null) {
+    Row(Modifier.clip(RoundedCornerShape(15.dp)).background(bg).padding(horizontal = 10.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+        if (part != null) PartIcon(part, fg, 16)
         Text(text, color = fg, fontWeight = FontWeight.Bold, fontSize = 13.sp)
     }
 }
 
 @Composable
+@OptIn(ExperimentalLayoutApi::class)
 fun RunLogSection(entries: List<RunEntry>) {
     if (entries.isEmpty()) return
     Box(Modifier.fillMaxWidth().panel(20, Palette.CardWhite).padding(16.dp)) {
@@ -1581,8 +1612,8 @@ fun RunLogSection(entries: List<RunEntry>) {
             entries.forEach { entry ->
                 val time = SimpleDateFormat("M月d日 HH:mm", Locale.JAPAN).format(Date(entry.time))
                 val marker = when (entry.status) {
-                    "ok" -> "✓"
-                    "ready" -> "通知"
+                    "ok" -> "成功"
+                    "ready" -> "通知から続ける"
                     "wait" -> "待機"
                     "partial" -> "一部実行"
                     "skip" -> "見送り"
@@ -1593,7 +1624,18 @@ fun RunLogSection(entries: List<RunEntry>) {
                     "ready", "wait" -> Palette.Link
                     else -> Palette.Amber
                 }
-                Text("$marker ${entry.name}（$time）", fontSize = 15.sp, color = color, lineHeight = 22.sp)
+                val symbol = when (entry.status) {
+                    "ok" -> Part.CHECK
+                    "ready" -> Part.BELL
+                    "wait" -> Part.TIMER
+                    "skip" -> Part.NEXT
+                    else -> Part.ALERT
+                }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FeedChip(marker, Palette.Line, color, symbol)
+                    Text(time, color = Palette.InkSoft, fontSize = 13.sp, modifier = Modifier.align(Alignment.CenterVertically))
+                }
+                Text(entry.name, fontSize = 15.sp, color = Palette.Ink, fontWeight = FontWeight.Bold)
                 if (entry.status != "ok" && entry.detail.isNotBlank()) Text(entry.detail, color = Palette.InkSoft, fontSize = 13.sp)
             }
         }
@@ -1605,16 +1647,16 @@ fun hapticFeedback(view: View, strong: Boolean) {
     view.performHapticFeedback(c)
 }
 
-fun helpTriggerExamples(): List<String> = listOf(
-    "${TriggerType.CHARGING_START.icon} ${TriggerType.CHARGING_START.label}",
-    "${TriggerType.TIME.icon} 22:00",
-    "${TriggerType.BATTERY_LOW.icon} ${TriggerType.BATTERY_LOW.label}"
+internal fun helpTriggerExamples(): List<Pair<Part, String>> = listOf(
+    TriggerType.CHARGING_START.part to "${TriggerType.CHARGING_START.label}",
+    TriggerType.TIME.part to "22:00",
+    TriggerType.BATTERY_LOW.part to "${TriggerType.BATTERY_LOW.label}"
 )
 
-fun helpActionExamples(): List<String> = listOf(
-    "${ActionType.NOTIFICATION.icon} ${ActionType.NOTIFICATION.label}",
-    "${ActionType.SPEAK.icon} ${ActionType.SPEAK.label}",
-    "${ActionType.FLASHLIGHT.icon} ${ActionType.FLASHLIGHT.label}"
+internal fun helpActionExamples(): List<Pair<Part, String>> = listOf(
+    ActionType.NOTIFICATION.part to "${ActionType.NOTIFICATION.label}",
+    ActionType.SPEAK.part to "${ActionType.SPEAK.label}",
+    ActionType.FLASHLIGHT.part to "${ActionType.FLASHLIGHT.label}"
 )
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -1631,7 +1673,7 @@ fun HelpScreen(onBack: () -> Unit) {
                 SlopeMark()
                 Text("使い方", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = Palette.Ink)
             }
-            Karakuri(TriggerType.BATTERY_RISES, "100%", listOf(ActionItem(ActionType.SPEAK)), false)
+            Karakuri(TriggerType.BATTERY_RISES, "100%", listOf(ActionItem(ActionType.SPEAK)), ConstraintType.NONE)
             Text("つくったものの「＋ つくる」から、自分でも作れます。", fontSize = 15.sp, color = Palette.InkSoft, lineHeight = 24.sp)
             Column {
                 HelpStep("1", Palette.Pine, Palette.PineBg, "きっかけを選ぶ", "「22時になったら」「電池が減ったら」みたいな、始まりの合図。", helpTriggerExamples(), showLine = true)
@@ -1653,7 +1695,7 @@ fun HelpScreen(onBack: () -> Unit) {
 // 使い方画面のステップ1件分（v1.6.1：番号チップ＋縦の線で流れを見せる）
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun HelpStep(num: String, color: Color, bg: Color, title: String, desc: String, examples: List<String>, showLine: Boolean) {
+internal fun HelpStep(num: String, color: Color, bg: Color, title: String, desc: String, examples: List<Pair<Part, String>>, showLine: Boolean) {
     Row(Modifier.height(IntrinsicSize.Min).then(if (showLine) Modifier.padding(bottom = 20.dp) else Modifier)) {
         Column(Modifier.fillMaxHeight(), horizontalAlignment = Alignment.CenterHorizontally) {
             Box(Modifier.size(44.dp).clip(RoundedCornerShape(15.dp)).background(bg), contentAlignment = Alignment.Center) {
@@ -1666,17 +1708,9 @@ fun HelpStep(num: String, color: Color, bg: Color, title: String, desc: String, 
             Text(title, fontWeight = FontWeight.Bold, fontSize = 18.sp, color = Palette.Ink)
             Text(desc, fontSize = 14.sp, color = Palette.InkSoft, lineHeight = 21.sp)
             if (examples.isNotEmpty()) {
-                // 折り返しの高さが親に切られないよう、2件ずつ段を分ける
-                Column(Modifier.padding(top = 4.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    examples.chunked(2).forEach { rowItems ->
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            rowItems.forEach { ex ->
-                                Box(Modifier.clip(RoundedCornerShape(15.dp)).background(bg).padding(horizontal = 10.dp, vertical = 3.dp)) {
-                                    Text(ex, color = color, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
-                                }
-                            }
-                        }
-                    }
+                FlowRow(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    examples.forEach { (part, label) -> FeedChip(label, bg, color, part) }
                 }
             }
         }
@@ -1840,10 +1874,12 @@ fun TileAction(text: String, modifier: Modifier = Modifier, enabled: Boolean = t
 @Composable
 fun MacroTile(
     macro: Macro, highlighted: Boolean, onToggle: () -> Unit, onTest: () -> Unit, onEdit: () -> Unit,
-    justAdded: Boolean = false, onTryNow: () -> Unit = {}, testing: Boolean = false, run: Long = 0L
+    justAdded: Boolean = false, onTryNow: () -> Unit = {}, testing: Boolean = false, run: Long = 0L, compact: Boolean = false
 ) {
-    Column(Modifier.fillMaxWidth().panel(22, if (highlighted) Palette.AmberBg else Palette.CardWhite)) {
-        Karakuri(macro.trigger, macro.triggerParam, macro.actions, macro.constraintType != ConstraintType.NONE,
+    val paper by androidx.compose.animation.animateColorAsState(
+        if (highlighted) Palette.AmberBg else Palette.CardWhite, label = "保存したカード")
+    Column(Modifier.fillMaxWidth().panel(22, paper)) {
+        if (!compact) Karakuri(macro.trigger, macro.triggerParam, macro.actions, macro.constraintType,
             height = 110, enabled = macro.enabled, run = run)
         Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1856,9 +1892,9 @@ fun MacroTile(
             }
             val (trigger, action) = Logic.tileSummaryParts(macro)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                FeedChip(trigger, Palette.PineBg, Palette.Pine)
-                if (action != null) FeedChip(action, Palette.AmberBg, Palette.Amber)
-                if (macro.constraintType != ConstraintType.NONE) FeedChip(macro.constraintType.label, Palette.BrickBg, Palette.Brick)
+                FeedChip(trigger, Palette.PineBg, Palette.Pine, macro.trigger.part)
+                if (action != null) FeedChip(action, Palette.AmberBg, Palette.Amber, macro.actions.firstOrNull()?.type?.part)
+                if (macro.constraintType != ConstraintType.NONE) FeedChip(macro.constraintType.label, Palette.BrickBg, Palette.Brick, macro.constraintType.part)
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (justAdded) {
