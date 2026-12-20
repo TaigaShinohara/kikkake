@@ -36,8 +36,8 @@ android {
         applicationId = "com.taigashinohara.kikkake"
         minSdk = 26
         targetSdk = 36
-        versionCode = 58
-        versionName = "2.19.0"
+        versionCode = 59
+        versionName = "2.20.0"
     }
     signingConfigs {
         if (hasSigningKey) {

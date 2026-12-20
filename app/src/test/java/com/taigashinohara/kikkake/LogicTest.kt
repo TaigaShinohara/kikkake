@@ -20,6 +20,10 @@ class LogicTest {
         assertTrue(strokeAt(830f, 0) > 0 && strokeAt(830f, 1) == 0f)
         assertTrue(strokeAt(1150f, 2) > 0 && strokeAt(1150f, 0) == 0f)
         assertEquals(cycleMs(3), cycleMs(4))
+        assertTrue((0..cycleMs(1)).all { marbleTravel(it.toFloat(), true) <= .35f })
+        assertEquals(1f, marbleTravel(760f, false), .001f)
+        assertEquals("電池が50%以上のとき", ConstraintType.BATTERY_ABOVE.description(""))
+        assertEquals("電池が80%以上のとき", ConstraintType.BATTERY_ABOVE.description("80"))
     }
 
     @Test fun autoName_single() {

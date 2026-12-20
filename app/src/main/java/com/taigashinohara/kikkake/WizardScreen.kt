@@ -38,6 +38,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
@@ -186,8 +189,26 @@ fun WizardScreen(
                 }
             }
         }
-        Column(Modifier.weight(1f).verticalScroll(scroll), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-            Karakuri(t, param, actions, ConstraintType.valueOf(constraintName), height = 108, preview = true)
+        val entry = remember(step) { Animatable(0f) }
+        LaunchedEffect(step) { entry.animateTo(1f, tween(180)) }
+        Column(Modifier.weight(1f).graphicsLayer {
+            translationY = 8.dp.toPx() * (1f - entry.value)
+        }.verticalScroll(scroll), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            val condition = ConstraintType.valueOf(constraintName)
+            var example by remember(step, condition, constraintParam) { mutableStateOf(0L) }
+            Karakuri(t, param, actions, condition, height = 108, preview = true,
+                run = example, blocked = example < 0)
+            if (step == 3 && condition != ConstraintType.NONE) {
+                Column {
+                    Text("動きの見本（端末は操作しません）", color = Palette.InkSoft, fontSize = 13.sp)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Chip("条件に合う", example > 0, Palette.Pine, onClick = { example = kotlin.math.abs(example) + 1 })
+                        Chip("見送る", example < 0, Palette.Brick, onClick = { example = -kotlin.math.abs(example) - 1 })
+                    }
+                    if (example != 0L) Text(if (example < 0) "条件に合わないとゲートで止まります。" else "条件に合うと順に動きます。",
+                        color = Palette.Ink, fontSize = 13.sp)
+                }
+            }
             when (step) {
                 1 -> {
                     draftEntry()
@@ -270,7 +291,7 @@ fun WizardScreen(
                             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Text("端末AIの下書きです。確かめて保存してね", color = Palette.Brick, fontWeight = FontWeight.Bold, fontSize = 15.sp)
                                 // 下の「できあがり」は文面を省くので、ここでは入力した値まで見せる
-                                Text(Logic.summary(Macro(0L, "", t, param, actions, ConstraintType.valueOf(constraintName))), color = Palette.Ink, fontSize = 13.sp, lineHeight = 21.sp)
+                                Text(Logic.summary(Macro(0L, "", t, param, actions, ConstraintType.valueOf(constraintName), constraintParam = constraintParam)), color = Palette.Ink, fontSize = 13.sp, lineHeight = 21.sp)
                                 draftNote.lines().filter { it.isNotBlank() }.forEach { Text("・$it", color = Palette.Amber, fontSize = 13.sp, lineHeight = 21.sp) }
                             }
                         }
@@ -287,7 +308,7 @@ fun WizardScreen(
                     Text("平日だけ＝月〜金／夜だけ＝21時〜朝6時", color = Palette.InkSoft, fontSize = 13.sp)
                     if (constraintName == ConstraintType.BATTERY_ABOVE.name) {
                         Text("何%以上で実行する？", color = Palette.Ink, fontWeight = FontWeight.Bold)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             listOf("50", "80", "100").forEach { v ->
                                 val sel = (constraintParam.ifBlank { "50" }) == v
                                 Chip("${v}%", sel, Palette.Brick, onClick = { onConstraintParam(v) }, horizontal = 14.dp, fontSize = 13.sp)
@@ -297,7 +318,7 @@ fun WizardScreen(
                     Box(Modifier.fillMaxWidth().panel(20, Palette.CardWhite).padding(16.dp)) {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text("できあがり", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = Palette.InkSoft)
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically, modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 // プレビューには生のパラメータ文字列（sunset@35.6,… や曜日コード）を出さず、読める形に整形する（v2.13.0）
                                 val trigLabel = when (t) {
                                     TriggerType.SUN_EVENT -> if (param.startsWith("sunrise")) "日の出" else "日の入り"
@@ -314,7 +335,7 @@ fun WizardScreen(
                                     FeedChip(actLabel, Palette.AmberBg, Palette.Amber, item.type.part)
                                 }
                                 if (ConstraintType.valueOf(constraintName) != ConstraintType.NONE) {
-                                    FeedChip(ConstraintType.valueOf(constraintName).label, Palette.BrickBg, Palette.Brick, ConstraintType.valueOf(constraintName).part)
+                                    FeedChip(ConstraintType.valueOf(constraintName).description(constraintParam), Palette.BrickBg, Palette.Brick, ConstraintType.valueOf(constraintName).part)
                                 }
                             }
                         }

@@ -36,6 +36,8 @@ import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.unit.dp
 import kotlin.math.PI
 import kotlin.math.sin
+import kotlin.math.abs
+import androidx.compose.ui.graphics.Brush
 
 private val Pine = Color(0xFF123F36)
 private val Coral = Color(0xFFE64830)
@@ -54,16 +56,20 @@ internal fun SlopeMark(modifier: Modifier = Modifier) {
     }
 }
 
-internal enum class Mechanism { HORN, MOON, BELL, LAMP, TIMER, CAMERA, ROBOT, DRUM, EMPTY }
+internal enum class Mechanism { HORN, MOON, BELL, LAMP, TIMER, CAMERA, ROBOT, MOTOR, DIAL, PLAYER, LETTER, DRUM, EMPTY }
 
 internal fun ActionType.mechanism() = when (this) {
-    ActionType.SILENT, ActionType.DND_ON, ActionType.BRIGHTNESS_DOWN -> Mechanism.MOON
+    ActionType.SILENT, ActionType.DND_ON -> Mechanism.MOON
     ActionType.SPEAK, ActionType.RING -> Mechanism.HORN
     ActionType.NOTIFICATION, ActionType.SILENT_OFF -> Mechanism.BELL
-    ActionType.FLASHLIGHT, ActionType.BRIGHTNESS_UP, ActionType.SCREEN_KEEP -> Mechanism.LAMP
+    ActionType.FLASHLIGHT, ActionType.SCREEN_KEEP -> Mechanism.LAMP
     ActionType.CAMERA_OPEN -> Mechanism.CAMERA
     ActionType.AI_ASK -> Mechanism.ROBOT
     ActionType.WAIT -> Mechanism.TIMER
+    ActionType.BRIGHTNESS_UP, ActionType.BRIGHTNESS_DOWN, ActionType.VOLUME_UP, ActionType.VOLUME_DOWN -> Mechanism.DIAL
+    ActionType.VIBRATE -> Mechanism.MOTOR
+    ActionType.MEDIA_PLAY_PAUSE, ActionType.MEDIA_NEXT, ActionType.MUSIC_PLAY, ActionType.PLAYLIST_PLAY -> Mechanism.PLAYER
+    ActionType.SMS_COMPOSE, ActionType.SHARE_TEXT -> Mechanism.LETTER
     else -> Mechanism.DRUM
 }
 
@@ -85,6 +91,15 @@ internal fun strokeAt(ms: Float, index: Int): Float {
     return (sin(PI * elapsed) * (1f - elapsed) * 1.65).toFloat()
 }
 
+// 条件が合わない例ではゲートで跳ね返り、装置には届かない。
+internal fun marbleTravel(ms: Float, blocked: Boolean): Float {
+    val t = (ms / ROLL).unit()
+    if (!blocked) return t * (.38f + .62f * t)
+    val approach = (t / .53f).unit()
+    val bounce = ((t - .53f) / .47f).unit()
+    return .347f * approach * approach - .086f * abs(sin(bounce * 2f * PI)).toFloat() * (1f - bounce)
+}
+
 private val settle = CubicBezierEasing(.22f, 1f, .36f, 1f)
 private fun ramp(y: Float) = Path().apply {
     moveTo(43f, 57f + y)
@@ -98,7 +113,7 @@ private fun ramp(y: Float) = Path().apply {
 @Composable
 internal fun Karakuri(
     trigger: TriggerType, param: String, actions: List<ActionItem>, condition: ConstraintType,
-    height: Int = 148, enabled: Boolean = true, run: Long = 0L, preview: Boolean = false
+    height: Int = 148, enabled: Boolean = true, run: Long = 0L, preview: Boolean = false, blocked: Boolean = false
 ) {
     val parts = remember(actions) { actions.take(DISPLAY_PARTS).map { it.type } }
     val dark = Palette.isDark
@@ -115,8 +130,8 @@ internal fun Karakuri(
     val travel = remember { PathMeasure().apply { setPath(ramp(0f), false) } }
     val progress = remember { Animatable(0f) }
     val initialRun = remember { run }
-    val duration = cycleMs(parts.size)
-    LaunchedEffect(run) {
+    val duration = cycleMs(if (blocked) 1 else parts.size)
+    LaunchedEffect(run, blocked) {
         if (run != initialRun && run != 0L) {
             progress.snapTo(0f)
             progress.animateTo(duration.toFloat(), tween(duration, easing = LinearEasing))
@@ -157,10 +172,9 @@ internal fun Karakuri(
                 drawLine(ink, Offset(20f,70f), Offset(43f,75f), 9f, StrokeCap.Round)
                 drawPath(rail, ink, style = Stroke(9f, cap=StrokeCap.Round))
                 scale(fit.value, Offset(117f,38f)) { drawTrigger(trigger, param, ink, gold, red) }
-                val travelTime = (ms / ROLL).unit()
-                val fraction = travelTime * (.38f + .62f * travelTime)
+                val fraction = marbleTravel(ms, blocked)
                 condition.part?.let {
-                    val open = ((fraction - .08f) / .19f).unit() - ((fraction - .68f) / .19f).unit()
+                    val open = if (blocked) 0f else ((fraction - .08f) / .19f).unit() - ((fraction - .68f) / .19f).unit()
                     drawGate(it, open, ink, red, board)
                 }
                 val single = parts.size < 2
@@ -168,7 +182,7 @@ internal fun Karakuri(
                     drawRoundRect(ink, Offset(243f,169f), Size(141f,12f), CornerRadius(6f))
                     for (x in 254..376 step 24) drawCircle(board, 3f, Offset(x.toFloat(),175f))
                     // 台座の赤いピンが打撃の順番を追う。実行中の処理位置とは独立した見本。
-                    if (ms in ROLL.toFloat()..(duration - REFILL).toFloat()) {
+                    if (!blocked && ms in ROLL.toFloat()..(duration - REFILL).toFloat()) {
                         val step = ((ms - ROLL) / RELAY).coerceAtMost(parts.lastIndex.toFloat())
                         val pin = if (parts.size == 2) 265f + step * 85f else 257f + step * 55f
                         drawCircle(red, 5f, Offset(pin, 175f))
@@ -177,24 +191,33 @@ internal fun Karakuri(
                 repeat(maxOf(1, parts.size)) { index ->
                     val type = parts.getOrNull(index)
                     val part = type?.mechanism() ?: Mechanism.EMPTY
-                    val hit = strokeAt(ms, index)
+                    val hit = if (blocked) 0f else strokeAt(ms, index)
+                    val phase = if (blocked) 0f else ((ms - ROLL - index * RELAY) / STRIKE).unit()
+                    val recoil = hit - .28f * sin(phase * PI * 3).toFloat() * phase
                     val x = if (single) 274f else if (parts.size == 2) 265f+index*85f else 257f+index*55f
                     val zoom = when (parts.size) { 2 -> .76f; 3 -> .55f; else -> 1f }
+                    if (dark && active) {
+                        val light = Offset(x, 142f)
+                        val radius = (74f + hit * 18f) * zoom
+                        drawCircle(Brush.radialGradient(listOf(gold.copy(alpha = .18f + hit * .32f),
+                            Color.Transparent), light, radius), radius, light)
+                    }
                     withTransform({
-                        translate(x - 274f, if (single) 0f else -8f)
+                        val shake = if (part == Mechanism.MOTOR) sin(phase * 8f * PI).toFloat() * hit * 7f else 0f
+                        translate(x - 274f + shake, (if (single) 0f else -8f) - 4f * hit)
                         scale(zoom * fit.value, zoom * fit.value, Offset(274f,155f))
                     }) {
                         val angle = when (part) {
-                            Mechanism.BELL -> -17f * hit
-                            Mechanism.TIMER -> ((ms - ROLL - index*RELAY) / STRIKE).unit() * 180f
+                            Mechanism.BELL -> -19f * recoil
+                            Mechanism.TIMER -> settle.transform(phase) * 180f
                             Mechanism.MOON -> -9f * hit
-                            Mechanism.HORN -> 10f * hit
+                            Mechanism.HORN -> 10f * recoil
                             else -> 0f
                         }
                         rotate(angle, Offset(274f, if (part == Mechanism.BELL) 119f else 155f)) {
                             drawDevice(part, type?.part, hit, ink, gold, red, board)
                         }
-                        if (active && part != Mechanism.EMPTY) {
+                        if (active && !blocked && part != Mechanism.EMPTY) {
                             for (ray in -1..1) rotate(ray*35f, Offset(272f,135f)) {
                                 drawLine(if (part == Mechanism.MOON) Cream else red,
                                     Offset(272f,94f), Offset(272f,80f-18*hit), 5f, StrokeCap.Round)
@@ -202,7 +225,9 @@ internal fun Karakuri(
                         }
                     }
                 }
-                val position = travel.getPosition(travel.length * fraction)
+                val impact = ((ms - ROLL) / 100f).unit()
+                val position = travel.getPosition(travel.length * fraction) -
+                    if (blocked) Offset.Zero else Offset(10f * impact, 9f * sin(PI * impact).toFloat())
                 val release = 1f - ((ms - ROLL) / 100f).unit()
                 val refill = ((ms - duration + REFILL) / REFILL).unit()
                 val parked = loaded.value
@@ -325,6 +350,48 @@ private fun DrawScope.drawDevice(part: Mechanism, glyph: Part?, hit: Float, ink:
             }, gold)
             for (y in listOf(119f,191f)) drawLine(ink, Offset(244f,y), Offset(304f,y), 9f, StrokeCap.Round)
             drawCircle(red, 5f, center)
+        }
+        Mechanism.DIAL -> {
+            val up = glyph == Part.LOUD || glyph == Part.LIGHT
+            drawRoundRect(ink, Offset(232f,121f), Size(84f,73f), CornerRadius(16f))
+            drawCircle(gold, 31f, center)
+            rotate((if (up) 1f else -1f) * (42f + 54f * hit), center) {
+                drawLine(Pine, Offset(274f,130f), Offset(274f,140f), 5f, StrokeCap.Round)
+            }
+            if (glyph != null) stamp(glyph, center + Offset(0f,5f), 29f, Pine)
+            drawCircle(red, 5f, Offset(274f,185f))
+        }
+        Mechanism.MOTOR -> {
+            drawRoundRect(ink, Offset(249f,114f), Size(50f,82f), CornerRadius(10f))
+            drawRoundRect(gold, Offset(255f,121f), Size(38f,59f), CornerRadius(5f))
+            drawCircle(paper, 4f, Offset(274f,188f))
+            for (side in listOf(-1f, 1f)) {
+                val x = 274f + side * (35f + 5f * hit)
+                drawPath(Path().apply {
+                    moveTo(x,134f); lineTo(x-side*4,146f); lineTo(x+side*4,157f); lineTo(x,170f)
+                }, red, style = Stroke(5f, cap = StrokeCap.Round))
+            }
+        }
+        Mechanism.PLAYER -> {
+            drawRoundRect(gold, Offset(231f,117f), Size(86f,77f), CornerRadius(8f))
+            drawCircle(Pine, 34f, center)
+            rotate(180f * hit, center) {
+                drawArc(Cream, 215f, 45f, false, Offset(247f,128f), Size(54f,54f), style = Stroke(3f))
+                drawArc(Cream, 35f, 45f, false, Offset(247f,128f), Size(54f,54f), style = Stroke(3f))
+            }
+            drawCircle(red, 18f, center)
+            if (glyph != null) stamp(glyph, center, 26f, Cream)
+        }
+        Mechanism.LETTER -> {
+            val edge = 130f - hit * 24f
+            drawRoundRect(ink, Offset(231f,135f), Size(86f,54f), CornerRadius(7f))
+            drawRect(Cream, Offset(238f,edge), Size(72f,48f))
+            drawPath(Path().apply {
+                moveTo(232f,138f); lineTo(274f,163f); lineTo(316f,138f)
+                lineTo(316f,189f); lineTo(232f,189f); close()
+            }, gold)
+            drawCircle(red, 8f, Offset(274f,163f))
+            drawLine(Pine, Offset(248f,edge+9f), Offset(296f,edge+9f), 4f)
         }
         Mechanism.DRUM -> {
             rotate(hit*35f,center) {

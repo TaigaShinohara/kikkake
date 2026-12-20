@@ -70,8 +70,12 @@ val ActionGroups = listOf("知らせる", "AI", "音", "画面・ライト", "�
 
 enum class ConstraintType(val label: String) {
     NONE("条件なし"), WEEKDAY("平日だけ"), NIGHT("夜だけ"),
-    BATTERY_ABOVE("電池が◯%以上のとき"), WIFI_ON("ネット接続中だけ"), CHARGING("充電中だけ")
+    BATTERY_ABOVE("電池残量の下限を指定"), WIFI_ON("ネット接続中だけ"), CHARGING("充電中だけ")
 }
+
+fun ConstraintType.description(param: String): String =
+    if (this == ConstraintType.BATTERY_ABOVE) "電池が${param.toIntOrNull() ?: 50}%以上のとき" else label
+
 
 data class ActionItem(val type: ActionType, val param: String = "")
 
@@ -283,7 +287,7 @@ object Logic {
                 else -> item.type.label
             }
         }
-        val c = if (m.constraintType != ConstraintType.NONE) " / ${m.constraintType.label}" else ""
+        val c = if (m.constraintType != ConstraintType.NONE) " / ${m.constraintType.description(m.constraintParam)}" else ""
         return "$t → $a$c"
     }
 

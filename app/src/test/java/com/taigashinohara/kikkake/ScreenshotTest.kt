@@ -172,8 +172,19 @@ class ScreenshotTest {
                     KikkakeWidgetProvider.buildViews(context).apply(context, android.widget.FrameLayout(context))
                 }, modifier = Modifier.size(240.dp, 120.dp))
                 RunLogSection(listOf("ok", "ready", "wait", "skip", "partial", "failed").map {
-                    RunEntry("夕方の支度", 0L, it, if (it == "failed") "通知が許可されていません" else "")
+                    RunEntry("夕方の支度", 0L, it, if (it == "failed") "通知が許可されていません" else "", manual = it == "ok")
                 })
+            }
+        }
+    }
+
+    @Test fun workshopAtNight() {
+        shot("workshop.png", dark = true) {
+            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(ActionType.VIBRATE, ActionType.BRIGHTNESS_DOWN, ActionType.MUSIC_PLAY,
+                    ActionType.SMS_COMPOSE, ActionType.AI_ASK).forEach {
+                    Karakuri(TriggerType.TIME, "21:30", listOf(ActionItem(it)), ConstraintType.NIGHT)
+                }
             }
         }
     }

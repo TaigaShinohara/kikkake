@@ -82,19 +82,19 @@ class ScreenFlowTest {
         // 許可ガイドの出現は保存より遅れることがある。先に「ガイドか着地後のボタン」のどちらかが出るまで待ち、ガイドが出たら閉じてから着地を確認する
         rule.waitUntil(timeoutMillis = 5_000) {
             rule.onAllNodesWithText("閉じる").fetchSemanticsNodes().isNotEmpty() ||
-                rule.onAllNodesWithText("今すぐ試す", substring = true).fetchSemanticsNodes().isNotEmpty()
+                rule.onAllNodesWithText("▶ 今すぐ実行").fetchSemanticsNodes().isNotEmpty()
         }
         if (rule.onAllNodesWithText("閉じる").fetchSemanticsNodes().isNotEmpty()) {
             rule.onNodeWithText("閉じる").performClick()
             rule.waitUntil(timeoutMillis = 5_000) {
-                rule.onAllNodesWithText("今すぐ試す", substring = true).fetchSemanticsNodes().isNotEmpty()
+                rule.onAllNodesWithText("▶ 今すぐ実行").fetchSemanticsNodes().isNotEmpty()
             }
         }
         check(MacroStore(ctx).load().any { it.name == "電池節約" })
-        // 着地したつくったもので、追加直後の主ボタン「今すぐ試す」が見えること（C-4）
+        // 着地したつくったもので、追加直後の主ボタン「今すぐ実行」が見えること（C-4）
         // v2.13.4 でタイルが縦に伸び、ボタンが画面の下に回ることがあるため、一覧を下へ送ってから判定する
         rule.onAllNodes(hasScrollAction()).onFirst().performTouchInput { swipeUp() }
-        rule.onNodeWithText("今すぐ試す", substring = true).performScrollTo().assertIsDisplayed()
+        rule.onNodeWithText("▶ 今すぐ実行").performScrollTo().assertIsDisplayed()
         rule.onNodeWithText("電池節約").assertIsDisplayed()
     }
 
@@ -122,7 +122,7 @@ class ScreenFlowTest {
     fun compactListKeepsActionsAndSwitchNames() {
         val ctx = ApplicationProvider.getApplicationContext<Context>()
         seedTestData(ctx, onboardingDone = true, withMacros = false)
-        val macros = (1L..40L).map {
+        val macros = (1L..100L).map {
             Macro(it, "時計$it", TriggerType.TIME, "22:00", listOf(ActionItem(ActionType.NOTIFICATION)), enabled = false)
         }
         MacroStore(ctx).save(macros)
@@ -132,8 +132,8 @@ class ScreenFlowTest {
         rule.onNodeWithText("装置を表示").assertIsDisplayed()
         rule.onAllNodesWithContentDescription("時計1").onFirst().assertIsDisplayed()
         rule.onAllNodesWithText("編集").onFirst().assertIsDisplayed()
-        rule.onNode(hasScrollAction()).performScrollToIndex(40)
-        rule.onNodeWithText("時計40").assertIsDisplayed()
+        rule.onNode(hasScrollAction()).performScrollToIndex(100)
+        rule.onNodeWithText("時計100").assertIsDisplayed()
         check(MacroStore(ctx).load() == macros)
     }
 
@@ -144,7 +144,7 @@ class ScreenFlowTest {
         rule.onNodeWithText("つくったもの", substring = true).performClick()
         rule.onNodeWithText("見すぎストッパー", substring = true).assertIsDisplayed()
         // タイルの操作ラベル（v2.2.5 で自動縮小に差し替えた所）が描かれていること
-        rule.onAllNodesWithText("試す").onFirst().assertIsDisplayed()
+        rule.onAllNodesWithText("今すぐ実行").onFirst().assertIsDisplayed()
         rule.onAllNodesWithText("編集").onFirst().assertIsDisplayed()
         // 削除はタイルに無い（v2.13.0で編集の中へ畳んだ）
         rule.onAllNodesWithText("削除").fetchSemanticsNodes().isEmpty()
@@ -163,6 +163,37 @@ class ScreenFlowTest {
         rule.onNodeWithText("この自動化を削除する").performScrollTo().performClick()
         rule.waitUntil(timeoutMillis = 5_000) { rule.onAllNodesWithText("つくったもの").fetchSemanticsNodes().isNotEmpty() }
         rule.onAllNodesWithText("見すぎストッパー").fetchSemanticsNodes().isEmpty()
+    }
+
+    @Test
+    fun runButtonAnnouncesTargetAndBypassInEveryLayout() {
+        val layout = androidx.compose.runtime.mutableIntStateOf(0)
+        val macro = Macro(1, "夜の通知", TriggerType.TIME, "22:00",
+            listOf(ActionItem(ActionType.WAIT, "5分"), ActionItem(ActionType.NOTIFICATION)),
+            ConstraintType.NIGHT, enabled = false)
+        rule.setContent { KikkakeTestTheme {
+            MacroTile(macro, false, {}, {}, {}, justAdded = layout.intValue == 1, compact = layout.intValue == 2)
+        } }
+        for (mode in 0..2) {
+            rule.runOnIdle { layout.intValue = mode }
+            rule.onAllNodesWithContentDescription("「夜の通知」を今すぐ実行。オフでも実行します。条件と待ち時間を飛ばします")
+                .onFirst().assertIsDisplayed()
+        }
+    }
+
+    @Test
+    fun conditionExamplesAreOnlyIllustrations() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        seedTestData(ctx, onboardingDone = true, withMacros = false)
+        rule.setContent { KikkakeTestTheme {
+            WizardStepForTest(3, TriggerType.TIME.name, "22:00", ConstraintType.BATTERY_ABOVE.name)
+        } }
+        rule.onNodeWithText("見送る").performScrollTo().performClick()
+        rule.onNodeWithText("条件に合わないとゲートで止まります。").assertIsDisplayed()
+        rule.onNodeWithText("条件に合う").performClick()
+        rule.onNodeWithText("条件に合うと順に動きます。").assertIsDisplayed()
+        rule.onNodeWithText("電池が80%以上のとき").performScrollTo().assertIsDisplayed()
+        check(StateStore(ctx).recentRuns().isEmpty() && MacroStore(ctx).load().isEmpty())
     }
 
     @Test
@@ -214,7 +245,7 @@ class ScreenFlowTest {
         rule.onNodeWithText("次へ").performClick()
         rule.onNodeWithText("名前と条件").performScrollTo().assertIsDisplayed()
         // 作り替えた画面の要：長い条件チップが並んでいること（縦崩れはスクショ側で見る）
-        rule.onNodeWithText("電池が◯%以上のとき").performScrollTo().assertIsDisplayed()
+        rule.onNodeWithText("電池残量の下限を指定").performScrollTo().assertIsDisplayed()
     }
 
     @Test
@@ -304,8 +335,8 @@ class ScreenFlowTest {
         }
         // 部分一致だとスナックバーの文言（追加したよ！「夜の静かモード」）にも当たるため完全一致で探す
         rule.onNodeWithText("夜の静かモード").performScrollTo().assertIsDisplayed()
-        // 追加直後のタイルには「今すぐ試す」が出ていること（C-4）
-        rule.onNodeWithText("今すぐ試す", substring = true).performScrollTo().assertIsDisplayed()
+        // 追加直後のタイルには「今すぐ実行」が出ていること（C-4）
+        rule.onNodeWithText("▶ 今すぐ実行").performScrollTo().assertIsDisplayed()
     }
 
     @Test

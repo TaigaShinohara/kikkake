@@ -167,9 +167,25 @@ class AutomationRegressionTest {
         )))
         assertEquals("partial", result.status)
         val history = StateStore(app).recentRuns()
+        assertEquals(true, history.first().manual)
         assertEquals("詳細|あり", history.first().name)
         assertTrue(history.first().detail.contains("対象のアプリが見つかりません"))
         assertEquals(RunEntry("旧履歴", 123, "ok", ""), history[1])
+    }
+
+    @Test
+    fun manualSuccessDoesNotImplyAutomaticConditionPassed() = runBlocking {
+        val macro = Macro(19, "条件の確認", TriggerType.TIME, "22:00",
+            listOf(ActionItem(ActionType.NOTIFICATION)), ConstraintType.BATTERY_ABOVE, "80")
+        @Suppress("DEPRECATION")
+        app.sendStickyBroadcast(android.content.Intent(android.content.Intent.ACTION_BATTERY_CHANGED)
+            .putExtra(android.os.BatteryManager.EXTRA_LEVEL, 20)
+            .putExtra(android.os.BatteryManager.EXTRA_SCALE, 100))
+        assertEquals("ok", Engine.executeTest(app, macro).status)
+        assertEquals("skip", Engine.execute(app, macro).status)
+        val history = StateStore(app).recentRuns()
+        assertEquals(listOf(false, true), history.take(2).map { it.manual })
+        assertTrue(history.first().detail.contains("80%"))
     }
 
     @Test

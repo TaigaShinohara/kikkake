@@ -145,7 +145,7 @@ fun Modifier.pressable(enabled: Boolean = true, role: Role? = Role.Button, selec
         .clickable(interactionSource = interaction, indication = null, enabled = enabled, role = role, onClick = onClick)
 }
 
-// 「試す」の実行をアプリ寿命のスコープで受け持つ（画面の回転や画面遷移で中断しない）。
+// 「今すぐ実行」の実行をアプリ寿命のスコープで受け持つ（画面の回転や画面遷移で中断しない）。
 // 同じ自動化の二重実行を防ぐため、実行中の id を状態として公開し、ボタンはそれを見て押せなくする。
 // 結果の文は画面がいなくても取りこぼさないよう、バッファ付きの通り道に置き、画面が戻ったら受け取って出す
 object TestRuns {
@@ -605,7 +605,7 @@ private fun KikkakeScreens(snackbarHost: SnackbarHostState) {
     val feedListState = rememberLazyListState()
     var feedExpanded by rememberSaveable(stateSaver = listSaver<Set<String>, String>(save = { it.toList() }, restore = { it.toSet() })) { mutableStateOf(emptySet<String>()) }
     val toggleExpanded: (String) -> Unit = { name -> feedExpanded = if (name in feedExpanded) feedExpanded - name else feedExpanded + name }
-    // 「試す」の実行状態と結果はアプリ寿命の TestRuns が持つ。ここは見るだけ
+    // 「今すぐ実行」の実行状態と結果はアプリ寿命の TestRuns が持つ。ここは見るだけ
     val testsRunning by TestRuns.running.collectAsState()
     LaunchedEffect(Unit) { TestRuns.results.collect { snackbarHost.showSnackbar(it) } }
 
@@ -698,6 +698,7 @@ private fun KikkakeScreens(snackbarHost: SnackbarHostState) {
         // 実行中の二度押しは TestRuns が受け付けない
         val appContext = context.applicationContext
         if (TestRuns.start(m.id) { withContext(Dispatchers.IO) { Engine.executeTest(appContext, m).message } }) {
+            if (tryNowId == m.id) tryNowId = -1L
             pulses[m.id] = (pulses[m.id] ?: 0L) + 1L
         }
     }
@@ -856,7 +857,7 @@ private fun KikkakeScreens(snackbarHost: SnackbarHostState) {
             setMacroEnabled(macro.id, true)
             showPermGuideIfNeeded(macro.copy(enabled = true))
         }
-        confirmTest != null -> ActionConfirmation(confirmTest, "この動作を試しますか？", "試す", ::runTest)
+        confirmTest != null -> ActionConfirmation(confirmTest, "この動作を試しますか？", "今すぐ実行", ::runTest)
         confirmTemplate != null -> ActionConfirmation(confirmTemplate, "この自動化を追加しますか？", "追加する") { macro ->
             addMacro(macro, confirmTemplateMessage.ifBlank { "追加したよ！「${macro.name}」" })
             screen = "home"
@@ -1038,6 +1039,11 @@ private fun KikkakeScreens(snackbarHost: SnackbarHostState) {
                     Spacer(Modifier.width(6.dp))
                     Text("ブックマーク" + if (bookmarks.isNotEmpty()) "（${bookmarks.size}）" else "", color = Palette.Link, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                 }
+                if (runLog.isNotEmpty() && macros.isNotEmpty()) {
+                    Text("実行履歴へ", Modifier.pressable {
+                        scope.launch { listState.scrollToItem(HomeList.HEADER_ITEMS + macros.size) }
+                    }.tapTarget(), color = Palette.Link, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                }
                 if (macros.size >= 5) {
                     Text(if (compact) "装置を表示" else "一覧をコンパクトに",
                         Modifier.pressable { compact = !compact }.tapTarget(), color = Palette.Link, fontWeight = FontWeight.Bold)
@@ -1060,7 +1066,7 @@ private fun KikkakeScreens(snackbarHost: SnackbarHostState) {
                     macro = m, compact = compact && macros.size >= 5, highlighted = m.id == highlightId,
                     justAdded = m.id == tryNowId,
                     testing = m.id in testsRunning, run = pulses[m.id] ?: 0L,
-                    onTryNow = { tryNowId = -1L; testWithConfirmation(m) },
+                    onTryNow = { testWithConfirmation(m) },
                     onToggle = {
                         val configuration = configurationError(m.trigger, m.triggerParam, m.actions)
                         if (!m.enabled && configuration != null) {
@@ -1076,7 +1082,13 @@ private fun KikkakeScreens(snackbarHost: SnackbarHostState) {
                     onEdit = { startWizard(m) }
                 )
             }
-            item { RunLogSection(runLog) }
+            item {
+                RunLogSection(runLog)
+                if (macros.size >= 5 && runLog.isNotEmpty()) {
+                    Text("先頭に戻る", Modifier.pressable { scope.launch { listState.scrollToItem(0) } }.tapTarget(),
+                        color = Palette.Link, fontWeight = FontWeight.Bold)
+                }
+            }
             item { PermissionSection(resumeTick, macros, onStartMonitoring = { setMonitoring(true) }) }
 
         }
@@ -1281,14 +1293,20 @@ fun TrialCard(onPick: (String) -> Unit, onBrowse: () -> Unit) {
                 .pressable { demo++ }, horizontalAlignment = Alignment.CenterHorizontally) {
                 Karakuri(TriggerType.TIME, "22:00", listOf(ActionItem(ActionType.SILENT)), ConstraintType.NONE, height = 116, run = demo)
                 Text("見本を動かす", Modifier.tapTarget(), fontSize = 15.sp, color = Palette.Link, fontWeight = FontWeight.Bold)
+                Text("絵だけが動きます。保存や設定変更はありません。", Modifier.padding(start = 12.dp, end = 12.dp, bottom = 10.dp),
+                    color = Palette.InkSoft, fontSize = 13.sp, lineHeight = 19.sp)
             }
             Text("はじめて？ 困りごとを1つ選んでね", fontWeight = FontWeight.Bold, fontSize = 17.sp, color = Palette.Pine)
-            Text("ぴったりの自動化を1つ置きます。気に入らなければ、あとから消せます。", color = Palette.Ink, fontSize = 14.sp, lineHeight = 22.sp)
+            Text("選ぶと自動化をオンで追加します。あとから変更できます。", color = Palette.Ink, fontSize = 14.sp, lineHeight = 22.sp)
             listOf("night" to "夜に音が鳴って困る", "battery" to "電池の減りが気になる").forEach { (key, label) ->
                 Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Palette.CardWhite).pressable { onPick(key) }.padding(horizontal = 16.dp, vertical = 13.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         PartIcon(if (key == "night") Part.MOON else Part.LOW, Palette.Pine)
-                        Text(label, fontWeight = FontWeight.Bold, fontSize = 15.sp, color = Palette.Ink)
+                        Column(Modifier.weight(1f)) {
+                            Text(label, fontWeight = FontWeight.Bold, fontSize = 15.sp, color = Palette.Ink)
+                            Text(if (key == "night") "22時にマナーモードにして画面を暗くする" else "電池が20%以下で画面を暗くして通知",
+                                color = Palette.InkSoft, fontSize = 13.sp, lineHeight = 19.sp)
+                        }
                     }
                 }
             }
@@ -1397,7 +1415,6 @@ Box(Modifier.clip(RoundedCornerShape(15.dp)).background(Palette.LinkBg).padding(
             if (!catalog) {
                 Column(Modifier.weight(1f).fillMaxWidth().navigationBarsPadding().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                     TrialCard(onPick = onTrialPick, onBrowse = onBrowseExamples)
-                    Text("選んだあとは、音や画面で動きを確かめられます。待ち時間は、試しのときは飛ばします。", color = Palette.InkSoft, fontSize = 14.sp, lineHeight = 22.sp)
                 }
             } else LazyColumn(state = listState, contentPadding = PaddingValues(bottom = 16.dp), modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 if (showTrial) {
@@ -1609,6 +1626,7 @@ fun RunLogSection(entries: List<RunEntry>) {
     Box(Modifier.fillMaxWidth().panel(20, Palette.CardWhite).padding(16.dp)) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("最近の実行", fontWeight = FontWeight.Bold, color = Palette.Ink)
+            Text("玉の動きは操作の合図です。結果はこちらで確認できます。", color = Palette.InkSoft, fontSize = 13.sp, lineHeight = 19.sp)
             entries.forEach { entry ->
                 val time = SimpleDateFormat("M月d日 HH:mm", Locale.JAPAN).format(Date(entry.time))
                 val marker = when (entry.status) {
@@ -1633,6 +1651,10 @@ fun RunLogSection(entries: List<RunEntry>) {
                 }
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FeedChip(marker, Palette.Line, color, symbol)
+                    entry.manual?.let { manual ->
+                        Text(if (manual) "手動実行" else "自動", Modifier.align(Alignment.CenterVertically),
+                            fontSize = 13.sp, color = Palette.Ink, fontWeight = FontWeight.Bold)
+                    }
                     Text(time, color = Palette.InkSoft, fontSize = 13.sp, modifier = Modifier.align(Alignment.CenterVertically))
                 }
                 Text(entry.name, fontSize = 15.sp, color = Palette.Ink, fontWeight = FontWeight.Bold)
@@ -1678,7 +1700,7 @@ fun HelpScreen(onBack: () -> Unit) {
             Column {
                 HelpStep("1", Palette.Pine, Palette.PineBg, "きっかけを選ぶ", "「22時になったら」「電池が減ったら」みたいな、始まりの合図。", helpTriggerExamples(), showLine = true)
                 HelpStep("2", Palette.Amber, Palette.AmberBg, "やることを選ぶ", "静かにする、通知する…。組み合わせもOK。", helpActionExamples(), showLine = true)
-                HelpStep("3", Palette.Brick, Palette.BrickBg, "保存するだけ", "あとはスマホがやってくれる。作ったら「試す」で試せます。", emptyList(), showLine = false)
+                HelpStep("3", Palette.Brick, Palette.BrickBg, "保存するだけ", "あとはスマホがやってくれる。「今すぐ実行」で端末を操作できます。", emptyList(), showLine = false)
             }
             Box(Modifier.fillMaxWidth().panel(20, Palette.CardWhite).padding(16.dp)) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1817,7 +1839,7 @@ fun PermGuideDialog(macro: Macro, tick: Int, onClose: () -> Unit, onStartMonitor
                     Text("全部そろったよ。これで「${macro.name}」が動きます。", color = Palette.Ink, fontSize = 15.sp, lineHeight = 24.sp)
                 } else {
                     Text("「${macro.name}」を動かすために、次だけ許可してね。", color = Palette.Ink, fontSize = 15.sp, lineHeight = 24.sp)
-                    Text("閉じたあとの「今すぐ試す」で、待ち時間は飛ばして動きを確認できます。", color = Palette.InkSoft, fontSize = 13.sp, lineHeight = 21.sp)
+                    Text("閉じたあとの「今すぐ実行」で、待ち時間は飛ばして動きを確認できます。", color = Palette.InkSoft, fontSize = 13.sp, lineHeight = 21.sp)
                     MissingPermRows(listOf(macro.copy(enabled = true)), tick, onStartMonitoring = onStartMonitoring)
                     Text("許可は、あとから「動かすための許可」でもできます。", color = Palette.InkSoft, fontSize = 13.sp, lineHeight = 21.sp)
                 }
@@ -1857,7 +1879,7 @@ fun PermRow(title: String, desc: String, howto: String = "", compact: Boolean = 
 fun TileAction(text: String, modifier: Modifier = Modifier, enabled: Boolean = true, description: String? = null, onClick: () -> Unit) {
     Button(
         onClick = onClick,
-        // 「試す」「編集」だけでは、どの自動化のボタンか読み上げで分からないため、説明を付ける
+        // 「今すぐ実行」「編集」だけでは、どの自動化のボタンか読み上げで分からないため、説明を付ける
         modifier = modifier.then(if (description != null) Modifier.semantics { contentDescription = description } else Modifier),
         enabled = enabled,
         shape = RoundedCornerShape(15.dp),
@@ -1894,15 +1916,35 @@ fun MacroTile(
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 FeedChip(trigger, Palette.PineBg, Palette.Pine, macro.trigger.part)
                 if (action != null) FeedChip(action, Palette.AmberBg, Palette.Amber, macro.actions.firstOrNull()?.type?.part)
-                if (macro.constraintType != ConstraintType.NONE) FeedChip(macro.constraintType.label, Palette.BrickBg, Palette.Brick, macro.constraintType.part)
+                if (macro.constraintType != ConstraintType.NONE) FeedChip(macro.constraintType.description(macro.constraintParam), Palette.BrickBg, Palette.Brick, macro.constraintType.part)
+            }
+            val hasCondition = macro.constraintType != ConstraintType.NONE
+            val hasWait = macro.actions.any { it.type == ActionType.WAIT }
+            val bypass = hasCondition || hasWait
+            val runDescription = if (testing) "「${macro.name}」を実行中" else buildString {
+                append("「${macro.name}」を今すぐ実行")
+                if (!macro.enabled) append("。オフでも実行します")
+                when {
+                    hasCondition && hasWait -> append("。条件と待ち時間を飛ばします")
+                    hasCondition -> append("。条件を飛ばします")
+                    hasWait -> append("。待ち時間を飛ばします")
+                }
+            }
+            if (justAdded || bypass || !macro.enabled) {
+                val hint = when {
+                    bypass -> "手動では条件と待ち時間を飛ばして実行します。"
+                    !macro.enabled -> "オフでも「今すぐ実行」で今だけ実行できます。"
+                    else -> "この端末で実際に動作します。"
+                }
+                Text(hint, color = Palette.InkSoft, fontSize = 13.sp, lineHeight = 19.sp)
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (justAdded) {
-                    PrimaryButton(if (testing) "試しています…" else "▶ 今すぐ試す",
-                        Modifier.weight(2f), enabled = !testing, onClick = onTryNow)
+                    PrimaryButton(if (testing) "実行中…" else "▶ 今すぐ実行",
+                        Modifier.weight(2f).semantics { contentDescription = runDescription }, enabled = !testing, onClick = onTryNow)
                 } else {
-                    TileAction("試す", Modifier.weight(2f), enabled = !testing,
-                        description = if (testing) "「${macro.name}」を実行中" else "「${macro.name}」を試す", onClick = onTest)
+                    TileAction("今すぐ実行", Modifier.weight(2f), enabled = !testing,
+                        description = runDescription, onClick = onTest)
                 }
                 TileAction("編集", Modifier.weight(1f), description = "「${macro.name}」を編集", onClick = onEdit)
             }
