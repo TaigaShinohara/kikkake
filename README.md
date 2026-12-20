@@ -4,15 +4,19 @@
 
 自動化アプリをもっと簡単に。①きっかけ → ②やること → ③条件（任意）を、色分けされたブロックから選ぶ3ステップで、誰でも自動化が作れるAndroidアプリです。
 
-- きっかけ7種：時刻／電池が少ない／Wi-Fi／充電開始／ケーブルを抜いたら／ヘッドホン／アプリを開いたら
-- やること16種：通知・声で知らせる・音・おやすみモード・ライト・明るさ など
+- きっかけ17種：時刻・場所・電池残量・Wi-Fi・充電開始・アプリを開いたら など
+- やること41種：通知・声で知らせる・音・おやすみモード・ライト・明るさ など
 - 自動化の判定は端末内で行います。天気・Gemini API・Web リクエストを選んだ場合の外部通信と、Android のバックアップについては [プライバシーポリシー](docs/policy/index.html) を参照してください。
+
+## からくり坂（v2.19.0）
+
+初回の「見本を動かす」で、設定を保存せずに玉を転がせます。条件はゲート、やることは実行順に最大3台の装置と残りの件数で表示します。実行結果は「最近の実行」で確認できます。
 
 ## 開発
 
 - パッケージ: com.taigashinohara.kikkake
 - 必要なもの：JDK 17 または 21（`scripts/find-jdk.sh` が自動で選ぶ。固定するなら `KIKKAKE_JAVA_HOME`）、Android SDK 35-36。Gradle 8.9 は wrapper で入る
-- ビルド: `./build.sh :app:assembleDebug`／リリース: `./build.sh :app:assembleRelease`（専用鍵 `.local/` があればそれを使う。無ければ標準のデバッグ署名。Play へ出すときは専用鍵が要る）
+- ビルド: `./build.sh :app:assembleDebug`／リリースAPKとAAB: `./build.sh :app:assembleRelease :app:bundleRelease`（専用鍵 `.local/` があればそれを使う。無ければ標準のデバッグ署名。Play へ出すときは専用鍵が要る）
 - テスト: `./run-tests.sh`（単体テスト＋スクショのゴールデン照合）、`./run-tests.sh record`（スクショ再記録）、`./run-tests.sh ci`（照合なし＝CI と同じ）。詳細は docs/VERIFICATION.md
 - ストア審査のリスク: docs/PLAY_POLICY_RISK_2026-12.md
 - 仕様: docs/SPEC.md ／ アート方針: docs/ART_DIRECTION.md ／ UIカタログ: docs/UI_CATALOG.md
