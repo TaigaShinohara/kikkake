@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="500" viewBox="0 0 1024 500">
+  <title>時刻をきっかけに、坂を転がった玉がベルを鳴らす</title>
+  <defs>
+    <pattern id="holes" width="32" height="32" patternUnits="userSpaceOnUse">
+      <circle cx="16" cy="16" r="2" fill="#123f36" opacity=".12"/>
+    </pattern>
+    <g id="bolt" fill="#fff7df"><circle r="7"/><path stroke="#123f36" stroke-width="3" d="M-3 3L3-3"/></g>
+  </defs>
+  <rect width="1024" height="500" fill="#f8e6bb"/>
+  <rect width="1024" height="500" fill="url(#holes)"/>
+  <g fill="#123f36" font-family="Hiragino Sans, Noto Sans CJK JP, sans-serif" font-weight="800">
+    <text x="110" y="163" font-size="25" letter-spacing="4">きっかけ</text>
+    <text x="106" y="242" font-size="51">いつもの操作を</text>
+    <text x="106" y="315" font-size="60">自動化。</text>
+  </g>
+  <path d="M113 348h199" stroke="#e64830" stroke-width="8" stroke-linecap="round"/>
+  <g transform="translate(465 59)" fill="#123f36">
+    <ellipse cx="254" cy="333" rx="208" ry="11" opacity=".12"/>
+    <path d="M62 331l80-194 85 194z" fill="#ffb629"/>
+    <circle cx="143" cy="270" r="22" fill="#f8e6bb"/>
+    <path d="M245 270h75v61h-75z"/>
+    <use href="#bolt" x="283" y="302"/>
+    <path d="M22 101l252 58c53 12 52 45 2 55l-54 11c-61 12-57 45 0 45h137" fill="none" stroke="#123f36" stroke-width="14" stroke-linecap="round"/>
+    <circle cx="141" cy="129" r="18"/><use href="#bolt" x="141" y="129"/>
+    <circle cx="86" cy="82" r="26" fill="#e64830"/><circle cx="77" cy="72" r="7" fill="#ffad83"/>
+    <circle cx="213" cy="73" r="54"/><circle cx="213" cy="73" r="45" fill="#fffdf6"/>
+    <path d="M213 42v31l-21-12" fill="none" stroke="#123f36" stroke-width="8" stroke-linecap="round"/>
+    <circle cx="213" cy="73" r="7" fill="#e64830"/>
+    <g transform="rotate(-9 403 223)">
+      <circle cx="403" cy="213" r="14"/><circle cx="403" cy="307" r="20" fill="#e64830"/>
+      <path d="M347 302v-34a56 56 0 0 1 112 0v34z" fill="#ffb629"/>
+      <path d="M338 302h130" stroke="#123f36" stroke-width="14" stroke-linecap="round"/>
+      <path d="M403 172v-36m-34 45-24-29m92 29 24-29" stroke="#e64830" stroke-width="10" stroke-linecap="round"/>
+    </g>
+  </g>
+</svg>

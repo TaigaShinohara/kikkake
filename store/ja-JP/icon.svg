@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="21 21 66 66">
+  <title>きっかけ</title>
+  <rect x="21" y="21" width="66" height="66" fill="#faf5e7"/>
+  <path fill="#ffb629" d="M36 77L52 57L68 77Z"/>
+  <path stroke="#123f36" stroke-width="7" stroke-linecap="round" d="M29 43L79 58"/>
+  <circle fill="#e64830" cx="44" cy="34" r="9"/>
+</svg>

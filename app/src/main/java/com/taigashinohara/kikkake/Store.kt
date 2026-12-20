@@ -4,14 +4,15 @@ import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
 
-data class RunEntry(val name: String, val time: Long, val status: String, val detail: String)
+data class RunEntry(val name: String, val time: Long, val status: String, val detail: String, val manual: Boolean? = null)
 
 private fun decodeRunLog(raw: String): List<RunEntry> = if (raw.startsWith("[")) {
     runCatching {
         val rows = JSONArray(raw)
         List(rows.length()) { index ->
             val row = rows.getJSONObject(index)
-            RunEntry(row.getString("name"), row.getLong("time"), row.getString("status"), row.getString("detail"))
+            RunEntry(row.getString("name"), row.getLong("time"), row.getString("status"), row.getString("detail"),
+                row.opt("manual") as? Boolean)
         }
     }.getOrDefault(emptyList())
 } else {
@@ -296,15 +297,16 @@ class StateStore(context: Context) {
         }
     }
 
-    fun recordRun(name: String, status: String, detail: String) = synchronized(runLogLock) {
+    fun recordRun(name: String, status: String, detail: String, manual: Boolean? = null) = synchronized(runLogLock) {
         val rows = JSONArray()
-        val entries = (listOf(RunEntry(name, System.currentTimeMillis(), status, detail)) + runHistory).take(20)
+        val entries = (listOf(RunEntry(name, System.currentTimeMillis(), status, detail, manual)) + runHistory).take(20)
         for (entry in entries) {
             rows.put(JSONObject().apply {
                 put("name", entry.name)
                 put("time", entry.time)
                 put("status", entry.status)
                 put("detail", entry.detail.take(1_000))
+                entry.manual?.let { put("manual", it) }
             })
         }
         prefs.edit().putString("runLog", rows.toString()).apply()

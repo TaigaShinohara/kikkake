@@ -534,16 +534,15 @@ object Engine {
 
     suspend fun executeTest(context: Context, macro: Macro): ExecResult = executeInternal(context, macro, manual = true, startIndex = 0)
 
-    private fun recordRun(context: Context, macro: Macro, status: String, reason: String): ExecResult {
-        StateStore(context).recordRun(macro.name, status, reason)
-        return ExecResult(reason, status)
-    }
-
     private suspend fun executeInternal(context: Context, macro: Macro, manual: Boolean, startIndex: Int): ExecResult {
+        fun recordRun(status: String, reason: String): ExecResult {
+            StateStore(context).recordRun(macro.name, status, reason, manual)
+            return ExecResult(reason, status)
+        }
         val cal = Calendar.getInstance()
         // 長い待ちの続きは、初めの実行で条件を見ている。続きではやり直さない
         if (startIndex == 0 && !manual && !Logic.constraintOk(macro.constraintType, cal.get(Calendar.DAY_OF_WEEK), cal.get(Calendar.HOUR_OF_DAY))) {
-            return recordRun(context, macro, "skip", "${macro.constraintType.label}の条件に合いませんでした")
+            return recordRun("skip", "条件に合わず見送りました（${macro.constraintType.description(macro.constraintParam)}）")
         }
         if (startIndex == 0 && !manual) {
             val matches = when (macro.constraintType) {
@@ -552,7 +551,7 @@ object Engine {
                 ConstraintType.CHARGING -> isCharging(context)
                 else -> true
             }
-            if (!matches) return recordRun(context, macro, "skip", "${macro.constraintType.label}の条件に合いませんでした")
+            if (!matches) return recordRun("skip", "条件に合わず見送りました（${macro.constraintType.description(macro.constraintParam)}）")
         }
 
         val date = java.text.SimpleDateFormat("yyyy/MM/dd", Locale.JAPAN).format(cal.time)
@@ -632,7 +631,7 @@ object Engine {
                 append("${pending.label}後に続きを実行します")
                 if (failures.isNotEmpty()) append("／").append(failures.distinct().joinToString("／"))
             }
-            return recordRun(context, macro, "wait", detail)
+            return recordRun("wait", detail)
         }
         if (done > 0 || waiting > 0) {
             val now = System.currentTimeMillis()
@@ -648,11 +647,11 @@ object Engine {
         }
         return when {
             failures.isNotEmpty() && (done > 0 || waiting > 0) ->
-                recordRun(context, macro, "partial", noted((if (aiPending) "$AI_TAP_REASON " else if (waiting > 0) "一部は通知から開けます。 " else "") + reason))
-            failures.isNotEmpty() -> recordRun(context, macro, "fail", noted(reason))
-            waiting > 0 -> recordRun(context, macro, "ready", noted(if (aiPending) AI_TAP_REASON else "通知をタップすると開きます"))
-            done > 0 -> recordRun(context, macro, "ok", if (skippedWait) "試しなので、待ち時間は飛ばしました" else "実行しました ✓")
-            else -> recordRun(context, macro, "skip", noted("実行できる動作がありません"))
+                recordRun("partial", noted((if (aiPending) "$AI_TAP_REASON " else if (waiting > 0) "一部は通知から開けます。 " else "") + reason))
+            failures.isNotEmpty() -> recordRun("fail", noted(reason))
+            waiting > 0 -> recordRun("ready", noted(if (aiPending) AI_TAP_REASON else "通知をタップすると開きます"))
+            done > 0 -> recordRun("ok", if (skippedWait) "試しなので、待ち時間は飛ばしました" else "実行しました ✓")
+            else -> recordRun("skip", noted("実行できる動作がありません"))
         }
     }
 

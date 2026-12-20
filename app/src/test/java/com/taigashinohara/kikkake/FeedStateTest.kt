@@ -26,7 +26,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
-// フィードの状態保持（見ていた位置・「仕組みを見る」の開閉）と、「試す」の二重実行防止を確かめる
+// フィードの状態保持（見ていた位置・「仕組みを見る」の開閉）と、「今すぐ実行」の二重実行防止を確かめる
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], qualifiers = "w411dp-h891dp")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -128,11 +128,11 @@ class FeedStateTest {
         rule.onNodeWithText("つくったもの", substring = true).performClick()
         rule.onNodeWithContentDescription("「見すぎストッパー」を実行中").assertIsNotEnabled()
         // 別の自動化は押せる
-        rule.onNodeWithContentDescription("「充電完了のお知らせ」を試す").assertIsEnabled()
+        rule.onNodeWithContentDescription("「充電完了のお知らせ」を今すぐ実行").assertIsEnabled()
         gate.complete(Unit)
         rule.waitUntil(timeoutMillis = 5_000) {
             rule.onAllNodesWithText("おわったよ").fetchSemanticsNodes().isNotEmpty()
         }
-        rule.onNodeWithContentDescription("「見すぎストッパー」を試す").assertIsEnabled()
+        rule.onNodeWithContentDescription("「見すぎストッパー」を今すぐ実行。待ち時間を飛ばします").assertIsEnabled()
     }
 }
