@@ -8,6 +8,14 @@ import org.junit.Test
 import java.util.Calendar
 
 class LogicTest {
+    @Test fun artReflectsFirstActionAfterWaiting() {
+        val wait = ActionItem(ActionType.WAIT, "5分")
+        assertEquals(Mechanism.EMPTY, mechanism(emptyList()))
+        assertEquals(Mechanism.WHEEL, mechanism(listOf(wait)))
+        assertEquals(Mechanism.MOON, mechanism(listOf(wait, ActionItem(ActionType.SILENT))))
+        assertEquals(Mechanism.HORN, mechanism(listOf(ActionItem(ActionType.RING), ActionItem(ActionType.SPEAK))))
+    }
+
     @Test fun autoName_single() {
         assertEquals("時刻でマナーモード", Logic.autoName(TriggerType.TIME, listOf(ActionItem(ActionType.SILENT))))
     }
@@ -274,24 +282,19 @@ class LogicTest {
     }
     @Test fun homeList_rowIndexFollowsTheListLayout() {
         val macros = (1L..5L).map { Macro(it, "m$it", TriggerType.TIME, "07:00") }
-        // 見出し1項目のあと、2件ずつの行：1・2件目=1、3・4件目=2、5件目=3
-        assertEquals(listOf(1, 1, 2, 2, 3), macros.map { HomeList.macroRowIndex(macros, it.id) })
+        assertEquals(listOf(1, 2, 3, 4, 5), macros.map { HomeList.macroRowIndex(macros, it.id) })
         assertNull(HomeList.macroRowIndex(macros, 99L))
-        // 一覧の組み立てと同じ分け方（COLUMNS件ずつ）で、行の項目番号が一致する
-        macros.chunked(HomeList.COLUMNS).forEachIndexed { row, items ->
-            items.forEach { assertEquals(HomeList.HEADER_ITEMS + row, HomeList.macroRowIndex(macros, it.id)) }
-        }
     }
     @Test fun palette_followsTheDarkFlag() {
         try {
             Palette.applyDark(false)
-            val lightPink = Palette.Pink
+            val lightPine = Palette.Pine
             Palette.applyDark(true)
-            assertEquals(androidx.compose.ui.graphics.Color(0xFFF78FB8), Palette.Pink)
-            assertEquals(androidx.compose.ui.graphics.Color(0xFF1B1713), Palette.OnSolid)
-            assertTrue(lightPink != Palette.Pink)
+            assertEquals(androidx.compose.ui.graphics.Color(0xFFA4E3C6), Palette.Pine)
+            assertEquals(androidx.compose.ui.graphics.Color(0xFF102722), Palette.OnSolid)
+            assertTrue(lightPine != Palette.Pine)
             Palette.applyDark(false)
-            assertEquals(lightPink, Palette.Pink)
+            assertEquals(lightPine, Palette.Pine)
             assertEquals(androidx.compose.ui.graphics.Color.White, Palette.OnSolid)
         } finally {
             Palette.applyDark(false)

@@ -557,15 +557,14 @@ val Templates = listOf(
     Template("端末の容量チェック", "容量チェック", TriggerType.TIME, "21:00", listOf(ActionItem(ActionType.COMMAND_RUN, "df -h /data")), ConstraintType.NONE, "コマンド実行で空き容量を通知。実はシェルも動く、上級者向けの本気機能。", situations = setOf(Situation.DEEP), benefit = "夜、空き容量が通知で分かる")
 )
 
-// マイセットの一覧の並び。先頭に見出し1項目、そのあとに自動化が COLUMNS 件ずつの行として並ぶ。
+// マイセットの一覧の並び。先頭に見出し1項目、そのあとに自動化が 1件ずつの行として並ぶ。
 // 追加した自動化へスクロールするとき、並びの決まりを推測せず、ここと一覧の組み立てで同じ値を使う
 internal object HomeList {
     const val HEADER_ITEMS = 1
-    const val COLUMNS = 2
 
     // id の自動化が入る行の項目番号。無ければ null
     fun macroRowIndex(macros: List<Macro>, id: Long): Int? {
         val i = macros.indexOfFirst { it.id == id }
-        return if (i < 0) null else HEADER_ITEMS + i / COLUMNS
+        return if (i < 0) null else HEADER_ITEMS + i
     }
 }

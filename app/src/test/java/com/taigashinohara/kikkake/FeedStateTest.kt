@@ -62,6 +62,16 @@ class FeedStateTest {
     }
 
     @Test
+    fun newWizardReturnsToFeedWhenOpenedFromFeed() {
+        seed(withMacros = true)
+        rule.setContent { KikkakeTestTheme { KikkakeApp() } }
+        rule.onNodeWithText("＋ つくる").performClick()
+        rule.onNodeWithText("いつ動かす？").assertIsDisplayed()
+        rule.onNodeWithText("もどる").performClick()
+        rule.onNodeWithText(benefit(0)).assertIsDisplayed()
+    }
+
+    @Test
     fun feedKeepsPositionAndExpansion_afterBookmarksRoundTrip() {
         seed(withMacros = false)
         rule.setContent { KikkakeTestTheme { KikkakeApp() } }

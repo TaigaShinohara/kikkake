@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
     android:id="@+id/widget_root"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
@@ -7,13 +8,19 @@
     android:orientation="vertical"
     android:padding="14dp">
 
+    <!-- RemoteViews inflates a framework TextView, not an AppCompatTextView. -->
     <TextView
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:text="@string/app_name"
+        android:drawableStart="@drawable/ic_stat_kikkake"
+        android:drawableTint="@color/widget_title"
+        android:drawablePadding="6dp"
+        android:gravity="center_vertical"
         android:textColor="@color/widget_title"
-        android:textSize="12sp"
-        android:textStyle="bold" />
+        android:textSize="14sp"
+        android:textStyle="bold"
+        tools:ignore="UseCompatTextViewDrawableXml" />
 
     <TextView
         android:id="@+id/widget_text"
