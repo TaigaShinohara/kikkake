@@ -42,12 +42,12 @@ object PlaceFences {
 
     // 自動化の保存・監視の切替・起動時に呼ぶ。内容が同じで最近登録済みなら何もしない
     fun sync(context: Context, force: Boolean = false) {
-        if (!available(context)) return
         val state = StateStore(context)
         val places = desired(context)
         val signature = places.keys.sorted().joinToString(",")
         val fresh = System.currentTimeMillis() - state.fenceRegisteredAt in 0 until REFRESH_MS
         if (!force && signature == state.fenceSignature && (signature.isEmpty() || fresh)) return
+        if (!available(context)) return
         try {
             register(context, places, signature)
         } catch (_: RuntimeException) {

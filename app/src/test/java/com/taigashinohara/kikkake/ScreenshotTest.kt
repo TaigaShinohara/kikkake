@@ -1,6 +1,14 @@
 package com.taigashinohara.kikkake
 
-import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.background
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.foundation.Image
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.unit.dp
 import com.github.takahirom.roborazzi.captureRoboImage
@@ -108,5 +116,65 @@ class ScreenshotTest {
         seedTestData(app, onboardingDone = true, withMacros = true)
         val macros = MacroStore(app).load()
         shot("feed_first.png") { FeedScreen(macros = macros, onUse = {}, onOpenMySet = {}) }
+    }
+
+    @Test fun partsAndMachines() {
+        shot("parts.png") {
+            Column(Modifier.background(Palette.CardWhite).padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Part.values().toList().chunked(9).forEach { row ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) { row.forEach { PartIcon(it, size = 26) } }
+                }
+                Karakuri(TriggerType.CHARGING_START, "", listOf(ActionItem(ActionType.FLASHLIGHT)), ConstraintType.NONE)
+                Karakuri(TriggerType.CHARGING_DONE, "", listOf(ActionItem(ActionType.CAMERA_OPEN)), ConstraintType.NONE)
+                Karakuri(TriggerType.NFC, "", listOf(ActionType.WAIT, ActionType.AI_ASK, ActionType.VIBRATE,
+                    ActionType.NOTIFICATION).map { ActionItem(it) }, ConstraintType.NIGHT)
+            }
+        }
+    }
+
+    @Test @Config(qualifiers = "w320dp-h640dp")
+    fun smallLargeType() {
+        shot("trial_large_type.png") {
+            CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 2f)) {
+                FeedScreen(macros = emptyList(), onUse = {}, onOpenMySet = {}, showTrial = true, showExamples = false)
+            }
+        }
+    }
+
+    @Test @Config(qualifiers = "w800dp-h360dp-land")
+    fun landscape() {
+        shot("wizard_landscape.png", dark = true) {
+            WizardStepForTest(3, TriggerType.TIME.name, "22:00", ConstraintType.NIGHT.name)
+        }
+    }
+
+    @Test @Config(qualifiers = "w800dp-h1100dp")
+    fun tablet() {
+        shot("tablet_dark.png", dark = true) {
+            WizardStepForTest(2, TriggerType.TIME.name, "22:00", ConstraintType.NONE.name)
+        }
+    }
+
+    @Test @Config(qualifiers = "w411dp-h891dp-night")
+    fun systemSurfacesAndHistory() {
+        val app = RuntimeEnvironment.getApplication()
+        StateStore(app).widgetText = "次の予定は午後3時。資料と筆記用具を忘れずに。"
+        shot("widget_and_history.png", dark = true) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    AndroidView(factory = { context ->
+                        android.widget.ImageView(context).apply { setImageResource(R.mipmap.ic_launcher) }
+                    }, modifier = Modifier.size(64.dp))
+                    Image(painterResource(R.drawable.ic_launcher_monochrome), null, Modifier.size(64.dp))
+                    Image(painterResource(R.drawable.ic_stat_kikkake), null, Modifier.size(24.dp))
+                }
+                AndroidView(factory = { context ->
+                    KikkakeWidgetProvider.buildViews(context).apply(context, android.widget.FrameLayout(context))
+                }, modifier = Modifier.size(240.dp, 120.dp))
+                RunLogSection(listOf("ok", "ready", "wait", "skip", "partial", "failed").map {
+                    RunEntry("夕方の支度", 0L, it, if (it == "failed") "通知が許可されていません" else "")
+                })
+            }
+        }
     }
 }

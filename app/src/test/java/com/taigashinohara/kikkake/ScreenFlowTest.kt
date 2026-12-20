@@ -12,6 +12,10 @@ import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.foundation.layout.Box
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import com.github.takahirom.roborazzi.captureRoboImage
@@ -60,6 +64,9 @@ class ScreenFlowTest {
     fun firstLaunch_showsFeedWithTrialCard() {
         // 初回は困りごとだけ。例の一覧と「つくったもの」は、選ぶまで出さない
         setApp(onboardingDone = false, withMacros = false)
+        rule.onNodeWithText("見本を動かす").performClick()
+        rule.waitForIdle()
+        check(MacroStore(ApplicationProvider.getApplicationContext<Context>()).load().isEmpty())
         rule.onNodeWithText("困りごとを1つ選んでね", substring = true).assertIsDisplayed()
         rule.onNodeWithText("電池の減りが気になる", substring = true).assertIsDisplayed()
         rule.onNodeWithText("動画の休憩リマインダー").assertDoesNotExist()
@@ -112,6 +119,25 @@ class ScreenFlowTest {
     }
 
     @Test
+    fun compactListKeepsActionsAndSwitchNames() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        seedTestData(ctx, onboardingDone = true, withMacros = false)
+        val macros = (1L..40L).map {
+            Macro(it, "時計$it", TriggerType.TIME, "22:00", listOf(ActionItem(ActionType.NOTIFICATION)), enabled = false)
+        }
+        MacroStore(ctx).save(macros)
+        rule.setContent { KikkakeTestTheme { KikkakeApp() } }
+        rule.onNodeWithText("つくったもの", substring = true).performClick()
+        rule.onNodeWithText("一覧をコンパクトに").performClick()
+        rule.onNodeWithText("装置を表示").assertIsDisplayed()
+        rule.onAllNodesWithContentDescription("時計1").onFirst().assertIsDisplayed()
+        rule.onAllNodesWithText("編集").onFirst().assertIsDisplayed()
+        rule.onNode(hasScrollAction()).performScrollToIndex(40)
+        rule.onNodeWithText("時計40").assertIsDisplayed()
+        check(MacroStore(ctx).load() == macros)
+    }
+
+    @Test
     fun myset_showsTilesWithActions() {
         setApp(onboardingDone = true, withMacros = true)
         // v2.6.0：起動直後はフィード（ホーム）。フロートボタンからつくったものへ
@@ -137,6 +163,35 @@ class ScreenFlowTest {
         rule.onNodeWithText("この自動化を削除する").performScrollTo().performClick()
         rule.waitUntil(timeoutMillis = 5_000) { rule.onAllNodesWithText("つくったもの").fetchSemanticsNodes().isNotEmpty() }
         rule.onAllNodesWithText("見すぎストッパー").fetchSemanticsNodes().isEmpty()
+    }
+
+    @Test
+    fun machineRollsThroughGateAndReturnsToRest() {
+        val pulse = androidx.compose.runtime.mutableStateOf(0L)
+        rule.mainClock.autoAdvance = false
+        rule.setContent {
+            KikkakeTestTheme {
+                Box(Modifier.testTag("machine")) {
+                    Karakuri(TriggerType.TIME, "22:00",
+                        listOf(ActionType.WAIT, ActionType.NOTIFICATION, ActionType.SPEAK).map { ActionItem(it) },
+                        ConstraintType.NIGHT, height = 210, run = pulse.value)
+                }
+            }
+        }
+        rule.runOnIdle { pulse.value++ }
+        // Android の描画を待ってから次の区間へ進む。仮想時計だけ進めると直前のフレームが残る。
+        fun frame(after: Long, name: String) {
+            rule.mainClock.advanceTimeBy(after)
+            rule.waitForIdle()
+            rule.mainClock.advanceTimeByFrame()
+            rule.waitForIdle()
+            rule.onNodeWithTag("machine").captureRoboImage(File("src/test/screenshots/$name.png"))
+        }
+        rule.mainClock.advanceTimeByFrame()
+        rule.waitForIdle()
+        frame(430, "gate_open")
+        frame(540, "relay")
+        frame(620, "rest")
     }
 
     @Test

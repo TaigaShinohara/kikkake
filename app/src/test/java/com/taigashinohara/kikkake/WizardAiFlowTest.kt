@@ -123,7 +123,7 @@ class WizardAiFlowTest {
         rule.onNodeWithText("＋ つくる").performClick()
         rule.onNodeWithText("ことばで作る").assertIsDisplayed()
         rule.onNodeWithText("例：22時にマナーモードにして画面を暗く").performTextInput("朝7時に天気を教えて")
-        rule.onNodeWithText("📱 アプリを開いたら").performScrollTo().performClick()
+        rule.onNodeWithText("アプリを開いたら").performScrollTo().performClick()
         rule.onNodeWithText("アプリを選ぶ（必須）").performScrollTo().performClick()
         rule.onNodeWithText("どのアプリを開いたら？").assertIsDisplayed()
         rule.onNodeWithText("← もどる").performClick()

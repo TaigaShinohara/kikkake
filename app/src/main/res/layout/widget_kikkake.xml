@@ -27,6 +27,8 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="4dp"
+        android:ellipsize="end"
+        android:maxLines="4"
         android:textColor="@color/widget_text"
         android:textSize="16sp" />
 </LinearLayout>
