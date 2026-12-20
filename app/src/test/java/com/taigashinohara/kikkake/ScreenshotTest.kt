@@ -76,6 +76,11 @@ class ScreenshotTest {
     }
 
     @Test
+    fun wizard_step2_actions() {
+        shot("wizard_step2.png") { WizardStepForTest(2, TriggerType.TIME.name, "22:00", ConstraintType.NONE.name) }
+    }
+
+    @Test
     fun wizard_step3_batteryConstraint() {
         shot("wizard_step3.png") { WizardStepForTest(3, TriggerType.TIME.name, "22:00", ConstraintType.BATTERY_ABOVE.name) }
     }

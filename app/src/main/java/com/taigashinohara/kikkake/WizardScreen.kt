@@ -88,10 +88,10 @@ fun AppPickerScreen(title: String, selected: String, onSelect: (String) -> Unit,
     val shown = Logic.visibleApps(apps, query)
     Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().imePadding().padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("← もどる", color = Palette.Sky, fontWeight = FontWeight.Bold, modifier = Modifier.clickable { onBack() }.tapTarget().padding(horizontal = 8.dp))
+            Text("← もどる", color = Palette.Link, fontWeight = FontWeight.Bold, modifier = Modifier.clickable { onBack() }.tapTarget().padding(horizontal = 8.dp))
         }
         Text(title, color = Palette.Ink, fontSize = 24.sp, fontWeight = FontWeight.Bold)
-        OutlinedTextField(value = query, onValueChange = { query = it }, label = { Text("アプリをさがす") }, modifier = Modifier.fillMaxWidth(), singleLine = true, shape = RoundedCornerShape(24.dp), colors = OutlinedTextFieldDefaults.colors(focusedContainerColor = Palette.InputFace, unfocusedContainerColor = Palette.InputFace, focusedBorderColor = Palette.Pink, unfocusedBorderColor = Palette.Line, focusedLabelColor = Palette.InkSoft, unfocusedLabelColor = Palette.InkSoft, focusedTextColor = Palette.Ink, unfocusedTextColor = Palette.Ink))
+        OutlinedTextField(value = query, onValueChange = { query = it }, label = { Text("アプリをさがす") }, modifier = Modifier.fillMaxWidth(), singleLine = true, shape = RoundedCornerShape(24.dp), colors = OutlinedTextFieldDefaults.colors(focusedContainerColor = Palette.InputFace, unfocusedContainerColor = Palette.InputFace, focusedBorderColor = Palette.Pine, unfocusedBorderColor = Palette.Line, focusedLabelColor = Palette.InkSoft, unfocusedLabelColor = Palette.InkSoft, focusedTextColor = Palette.Ink, unfocusedTextColor = Palette.Ink))
         if (query.isBlank() && apps.size > shown.size) Text("一覧は200件まで。続きは上の検索で探せるよ", color = Palette.InkSoft, fontSize = 13.sp)
         LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             items(shown, key = { it.pkg }) { app ->
@@ -105,10 +105,10 @@ fun AppPickerScreen(title: String, selected: String, onSelect: (String) -> Unit,
                         bmp.asImageBitmap().also { AppIconCache.put(app.pkg, it) }
                     } catch (e: Exception) { null }
                 }
-                Box(Modifier.fillMaxWidth().pressable(selected = sel) { onSelect(app.pkg) }.glass(16, if (sel) Palette.PinkBg else Palette.GlassCard).padding(16.dp)) {
+                Box(Modifier.fillMaxWidth().pressable(selected = sel) { onSelect(app.pkg) }.panel(16, if (sel) Palette.PineBg else Palette.CardWhite).padding(16.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         if (iconBmp != null) Image(iconBmp, contentDescription = null, modifier = Modifier.size(32.dp))
-                        Text(app.label, fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal, color = if (sel) Palette.Pink else Palette.Ink, fontSize = 15.sp)
+                        Text(app.label, fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal, color = if (sel) Palette.Pine else Palette.Ink, fontSize = 15.sp)
                     }
                 }
             }
@@ -129,12 +129,12 @@ fun WizardLeaveDialog(saveBlockedReason: String?, onSave: () -> Unit, onDiscard:
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("保存しないで戻ると、いまの入力は消えます。")
-                if (saveBlockedReason != null) Text("このままでは保存できません：$saveBlockedReason", color = Palette.Orange, fontSize = 13.sp)
+                if (saveBlockedReason != null) Text("このままでは保存できません：$saveBlockedReason", color = Palette.Amber, fontSize = 13.sp)
             }
         },
         confirmButton = {
             Row {
-                TextButton(onClick = onDiscard) { Text("破棄する", color = Palette.Orange) }
+                TextButton(onClick = onDiscard) { Text("破棄する", color = Palette.Amber) }
                 if (saveBlockedReason == null) TextButton(onClick = onSave) { Text("保存する") }
             }
         },
@@ -178,25 +178,34 @@ fun WizardScreen(
     // edge-to-edge なので、キーボードの分は自分で空ける（入力欄と下の「次へ／保存する」を隠さない）
     Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().imePadding().padding(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            listOf("① きっかけ" to Palette.Pink, "② やること" to Palette.Orange, "③ 仕上げ" to Palette.Purple).forEachIndexed { idx, (label, color) ->
+            listOf("① きっかけ" to Palette.Pine, "② やること" to Palette.Amber, "③ 仕上げ" to Palette.Brick).forEachIndexed { idx, (label, color) ->
                 val active = idx + 1 == step
-                Box(Modifier.clip(RoundedCornerShape(999.dp)).background(if (active) solidBrush(color) else tintBrush(Palette.Line)).padding(horizontal = 12.dp, vertical = 8.dp)) {
-                    Text(label, color = if (active) Palette.OnSolid else Palette.InkSoft, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Box(Modifier.fillMaxWidth().height(5.dp).background(if (idx < step) Palette.Brick else Palette.Line, RoundedCornerShape(3.dp)))
+                    Text(label, color = if (active) color else Palette.InkSoft, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                 }
             }
         }
         Column(Modifier.weight(1f).verticalScroll(scroll), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            Karakuri(t, param, actions, constraintName != ConstraintType.NONE.name, height = 108)
             when (step) {
                 1 -> {
                     draftEntry()
-                    Text("いつ動かす？", fontWeight = FontWeight.Bold, fontSize = 18.sp, color = Palette.Pink)
+                    Text("いつ動かす？", fontWeight = FontWeight.Bold, fontSize = 18.sp, color = Palette.Pine)
                     Text("迷ったら、今選ばれているもののままで「次へ」を押してね。", color = Palette.InkSoft, fontSize = 14.sp, lineHeight = 22.sp)
                     TriggerGroups.forEach { g ->
                         Text(g, fontWeight = FontWeight.Bold, fontSize = 14.sp, color = Palette.InkSoft)
                         TriggerType.values().filter { it.group == g }.forEach { t ->
                             val selected = triggerName == t.name
-                            Box(Modifier.fillMaxWidth().pressable(selected = selected) { onTrigger(t.name) }.glass(20, if (selected) Palette.PinkBg else Palette.GlassCard).padding(16.dp)) {
-                                Column { Text("${t.icon} ${t.label}", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = if (selected) Palette.Pink else Palette.Ink); if (t.detail.isNotEmpty()) Text(t.detail, color = Palette.InkSoft, fontSize = 15.sp, lineHeight = 24.sp) }
+                            Row(Modifier.fillMaxWidth().pressable(selected = selected) { onTrigger(t.name) }
+                                .panel(16, if (selected) Palette.AmberBg else Palette.CardWhite)
+                                .then(if (selected) Modifier.border(2.dp, Palette.Pine, RoundedCornerShape(16.dp)) else Modifier)
+                                .padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f)) {
+                                    Text("${t.icon} ${t.label}", fontWeight = FontWeight.Bold, fontSize = 16.sp, color = Palette.Ink)
+                                    if (t.detail.isNotEmpty()) Text(t.detail, color = Palette.InkSoft, fontSize = 15.sp, lineHeight = 24.sp)
+                                }
+                                Box(Modifier.size(20.dp).border(if (selected) 6.dp else 1.dp, Palette.Pine, RoundedCornerShape(10.dp)))
                             }
                             if (selected) {
                                 TriggerDetailEditor(t, param, apps, bondedDevices, onParam, onOpenPicker, onMessage, btGranted = btGranted, onRequestBt = askBt)
@@ -205,11 +214,11 @@ fun WizardScreen(
                     }
                 }
                 2 -> {
-                    Text("やることを上から順に実行", fontWeight = FontWeight.Bold, fontSize = 18.sp, color = Palette.Orange)
+                    Text("やることを上から順に実行", fontWeight = FontWeight.Bold, fontSize = 18.sp, color = Palette.Amber)
                     actions.forEachIndexed { index, item ->
                         key(index, item.type) {
-                            Column(Modifier.fillMaxWidth().glass(20, Palette.OrangeBg).padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Text("${item.type.icon} ${item.type.label}", color = Palette.Orange, fontWeight = FontWeight.Bold)
+                            Column(Modifier.fillMaxWidth().panel(20, Palette.AmberBg).padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text("${item.type.icon} ${item.type.label}", color = Palette.Amber, fontWeight = FontWeight.Bold)
                                 if (item.type.detail.isNotEmpty()) Text(item.type.detail, color = Palette.InkSoft, fontSize = 14.sp)
                                 ActionDetailEditor(item, apps, onParam = { value ->
                                     onActions(actions.mapIndexed { i, action -> if (i == index) action.copy(param = value) else action })
@@ -225,8 +234,8 @@ fun WizardScreen(
                     Text("やることを追加", fontWeight = FontWeight.Bold, color = Palette.Ink)
                     ActionGroups.forEach { group ->
                         if (group == "上級者向け") {
-                            Box(Modifier.fillMaxWidth().pressable { showAdvanced = !showAdvanced }.glass(20, Palette.GlassCard).padding(16.dp)) {
-                                Text(if (showAdvanced) "上級者向け（閉じる）" else "上級者向け（タップで開く）", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = Palette.Purple)
+                            Box(Modifier.fillMaxWidth().pressable { showAdvanced = !showAdvanced }.panel(20, Palette.CardWhite).padding(16.dp)) {
+                                Text(if (showAdvanced) "上級者向け（閉じる）" else "上級者向け（タップで開く）", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = Palette.Brick)
                             }
                             if (!showAdvanced) return@forEach
                             Text("文の中の {date} {time} {weekday} {battery} は実行時の値に置き換わります。", color = Palette.InkSoft, fontSize = 13.sp)
@@ -237,7 +246,7 @@ fun WizardScreen(
                             Box(Modifier.fillMaxWidth().pressable {
                                 onActions(actions + ActionItem(action))
                                 scope.launch { scroll.animateScrollTo(0) }
-                            }.glass(20, Palette.GlassCard).padding(16.dp)) {
+                            }.panel(20, Palette.CardWhite).padding(16.dp)) {
                                 Column {
                                     Text("＋ ${action.icon} ${action.label}", fontWeight = FontWeight.Bold, color = Palette.Ink, fontSize = 15.sp)
                                     if (action.detail.isNotEmpty()) Text(action.detail, color = Palette.InkSoft, fontSize = 14.sp)
@@ -248,22 +257,22 @@ fun WizardScreen(
                 }
                 else -> {
                     if (draftNote != null) {
-                        Box(Modifier.fillMaxWidth().glass(20, Palette.PurpleBg).padding(16.dp)) {
+                        Box(Modifier.fillMaxWidth().panel(20, Palette.BrickBg).padding(16.dp)) {
                             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text("端末AIの下書きです。確かめて保存してね", color = Palette.Purple, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                                Text("端末AIの下書きです。確かめて保存してね", color = Palette.Brick, fontWeight = FontWeight.Bold, fontSize = 15.sp)
                                 // 下の「できあがり」は文面を省くので、ここでは入力した値まで見せる
                                 Text(Logic.summary(Macro(0L, "", t, param, actions, ConstraintType.valueOf(constraintName))), color = Palette.Ink, fontSize = 13.sp, lineHeight = 21.sp)
-                                draftNote.lines().filter { it.isNotBlank() }.forEach { Text("・$it", color = Palette.Orange, fontSize = 13.sp, lineHeight = 21.sp) }
+                                draftNote.lines().filter { it.isNotBlank() }.forEach { Text("・$it", color = Palette.Amber, fontSize = 13.sp, lineHeight = 21.sp) }
                             }
                         }
                     }
-                    Text("名前と条件", fontWeight = FontWeight.Bold, fontSize = 18.sp, color = Palette.Purple)
-                    OutlinedTextField(value = name, onValueChange = onName, label = { Text("名前（空なら自動でつきます）") }, modifier = Modifier.fillMaxWidth(), singleLine = true, shape = RoundedCornerShape(24.dp), colors = OutlinedTextFieldDefaults.colors(focusedContainerColor = Palette.InputFace, unfocusedContainerColor = Palette.InputFace, focusedBorderColor = Palette.Pink, unfocusedBorderColor = Palette.Line, focusedLabelColor = Palette.InkSoft, unfocusedLabelColor = Palette.InkSoft, focusedTextColor = Palette.Ink, unfocusedTextColor = Palette.Ink))
+                    Text("名前と条件", fontWeight = FontWeight.Bold, fontSize = 18.sp, color = Palette.Brick)
+                    OutlinedTextField(value = name, onValueChange = onName, label = { Text("名前（空なら自動でつきます）") }, modifier = Modifier.fillMaxWidth(), singleLine = true, shape = RoundedCornerShape(24.dp), colors = OutlinedTextFieldDefaults.colors(focusedContainerColor = Palette.InputFace, unfocusedContainerColor = Palette.InputFace, focusedBorderColor = Palette.Pine, unfocusedBorderColor = Palette.Line, focusedLabelColor = Palette.InkSoft, unfocusedLabelColor = Palette.InkSoft, focusedTextColor = Palette.Ink, unfocusedTextColor = Palette.Ink))
                     Text("条件（任意）", color = Palette.Ink, fontWeight = FontWeight.Bold)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         ConstraintType.values().forEach { c ->
                             val selected = constraintName == c.name
-                            Chip(c.label, selected, Palette.Purple, onClick = { onConstraint(c.name) }, fontSize = 13.sp, maxLines = 1)
+                            Chip(c.label, selected, Palette.Brick, onClick = { onConstraint(c.name) }, fontSize = 13.sp, maxLines = 1)
                         }
                     }
                     Text("平日だけ＝月〜金／夜だけ＝21時〜朝6時", color = Palette.InkSoft, fontSize = 13.sp)
@@ -272,11 +281,11 @@ fun WizardScreen(
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             listOf("50", "80", "100").forEach { v ->
                                 val sel = (constraintParam.ifBlank { "50" }) == v
-                                Chip("${v}%", sel, Palette.Purple, onClick = { onConstraintParam(v) }, horizontal = 14.dp, fontSize = 13.sp)
+                                Chip("${v}%", sel, Palette.Brick, onClick = { onConstraintParam(v) }, horizontal = 14.dp, fontSize = 13.sp)
                             }
                         }
                     }
-                    Box(Modifier.fillMaxWidth().glass(20, Palette.GlassCard).padding(16.dp)) {
+                    Box(Modifier.fillMaxWidth().panel(20, Palette.CardWhite).padding(16.dp)) {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text("できあがり", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = Palette.InkSoft)
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically, modifier = Modifier.horizontalScroll(rememberScrollState())) {
@@ -289,19 +298,19 @@ fun WizardScreen(
                                     TriggerType.NOTIFICATION_POSTED -> { val inner = listOf(apps.firstOrNull { it.pkg == param.substringBefore("|") }?.label ?: "", param.substringAfter("|", "")).filter { it.isNotBlank() }.joinToString("・"); "${t.icon} ${t.label}" + if (inner.isNotBlank()) "（$inner）" else "" }
                                     else -> "${t.icon} ${t.label}" + if (param.isNotBlank()) "（$param）" else ""
                                 }
-                                Box(Modifier.clip(RoundedCornerShape(999.dp)).background(tintBrush(Palette.PinkBg)).padding(horizontal = 12.dp, vertical = 4.dp)) { Text(trigLabel, color = Palette.Pink, fontSize = 13.sp, fontWeight = FontWeight.Bold) }
+                                Box(Modifier.clip(RoundedCornerShape(15.dp)).background(Palette.PineBg).padding(horizontal = 12.dp, vertical = 4.dp)) { Text(trigLabel, color = Palette.Pine, fontSize = 13.sp, fontWeight = FontWeight.Bold) }
                                 Text("→", color = Palette.InkSoft)
                                 actions.forEach { item ->
                                     val actLabel = "${item.type.icon} " + (if (item.type == ActionType.LAUNCH_APP && item.param.isNotBlank()) "${item.type.label}（${apps.firstOrNull { it.pkg == item.param }?.label ?: item.param.substringAfterLast('.')}）" else item.type.label)
-                                    Box(Modifier.clip(RoundedCornerShape(999.dp)).background(tintBrush(Palette.OrangeBg)).padding(horizontal = 12.dp, vertical = 4.dp)) { Text(actLabel, color = Palette.Orange, fontSize = 13.sp, fontWeight = FontWeight.Bold) }
+                                    Box(Modifier.clip(RoundedCornerShape(15.dp)).background(Palette.AmberBg).padding(horizontal = 12.dp, vertical = 4.dp)) { Text(actLabel, color = Palette.Amber, fontSize = 13.sp, fontWeight = FontWeight.Bold) }
                                 }
                                 if (ConstraintType.valueOf(constraintName) != ConstraintType.NONE) {
-                                    Box(Modifier.clip(RoundedCornerShape(999.dp)).background(tintBrush(Palette.PurpleBg)).padding(horizontal = 12.dp, vertical = 4.dp)) { Text(ConstraintType.valueOf(constraintName).label, color = Palette.Purple, fontSize = 13.sp, fontWeight = FontWeight.Bold) }
+                                    Box(Modifier.clip(RoundedCornerShape(15.dp)).background(Palette.BrickBg).padding(horizontal = 12.dp, vertical = 4.dp)) { Text(ConstraintType.valueOf(constraintName).label, color = Palette.Brick, fontSize = 13.sp, fontWeight = FontWeight.Bold) }
                                 }
                             }
                         }
                     }
-                    configurationError(t, param, actions)?.let { Text(it, color = Palette.Orange, fontSize = 15.sp, fontWeight = FontWeight.Bold) }
+                    configurationError(t, param, actions)?.let { Text(it, color = Palette.Amber, fontSize = 15.sp, fontWeight = FontWeight.Bold) }
                     if (isEditing && onDelete != null) {
                         // 削除はタイルから外し、編集の中に畳んだ（危険な操作を主操作と並べない。v2.13.0）
                         Text("この自動化を削除する", color = Palette.InkSoft, fontWeight = FontWeight.Bold, fontSize = 14.sp, modifier = Modifier.clickable { onDelete() }.tapTarget())
@@ -310,7 +319,7 @@ fun WizardScreen(
             }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
-            OutlinedButton(onClick = onBack, shape = RoundedCornerShape(999.dp), modifier = Modifier.weight(1f)) { Text("もどる", fontSize = 15.sp, color = Palette.Pink) }
+            OutlinedButton(onClick = onBack, shape = RoundedCornerShape(15.dp), modifier = Modifier.weight(1f)) { Text("もどる", fontSize = 15.sp, color = Palette.Pine) }
             if (step < 3) PrimaryButton("次へ", modifier = Modifier.weight(1f)) { onNext() }
             else PrimaryButton("保存する", modifier = Modifier.weight(1f), enabled = !saveBlocked) { onSave() }
         }
@@ -350,12 +359,12 @@ private fun TriggerDetailEditor(
                 Text("時刻：${"%02d:%02d".format(curH, curM)}", color = Palette.Ink, fontWeight = FontWeight.Bold, fontSize = 15.sp)
                 LazyRow(state = hourState, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     items((0..23).toList()) { h ->
-                        Chip("${h}時", curH == h, Palette.Pink, onClick = { setTime(h, curM) }, horizontal = 12.dp, fontSize = 13.sp)
+                        Chip("${h}時", curH == h, Palette.Pine, onClick = { setTime(h, curM) }, horizontal = 12.dp, fontSize = 13.sp)
                     }
                 }
                 LazyRow(state = minState, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     items((0..55 step 5).toList()) { m ->
-                        Chip("${m}分", curM == m, Palette.Pink, onClick = { setTime(curH, m) }, horizontal = 12.dp, fontSize = 13.sp)
+                        Chip("${m}分", curM == m, Palette.Pine, onClick = { setTime(curH, m) }, horizontal = 12.dp, fontSize = 13.sp)
                     }
                 }
                 Text(if (Logic.timeDaysOf(param)?.isEmpty() == true) "曜日を1つ以上選んでください。このままだと保存できません" else "曜日（全部オンなら毎日）", color = Palette.Ink, fontWeight = FontWeight.Bold, fontSize = 15.sp)
@@ -363,7 +372,7 @@ private fun TriggerDetailEditor(
                     listOf(1 to "日", 2 to "月", 3 to "火", 4 to "水", 5 to "木", 6 to "金", 7 to "土").forEach { (d, label) ->
                         val curSet = Logic.timeDaysOf(param) ?: setOf(1, 2, 3, 4, 5, 6, 7)
                         val on = curSet.contains(d)
-                        Chip(label, on, Palette.Pink, horizontal = 11.dp, fontSize = 13.sp, onClick = {
+                        Chip(label, on, Palette.Pine, horizontal = 11.dp, fontSize = 13.sp, onClick = {
                             val ns = curSet.toMutableSet(); if (ns.contains(d)) ns.remove(d) else ns.add(d)
                             val suffix = when {
                                 ns.isEmpty() -> "@"
@@ -379,29 +388,29 @@ private fun TriggerDetailEditor(
                 val mode = param.substringBefore("@"); val llPart = param.substringAfter("@", "")
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf("sunrise" to "日の出", "sunset" to "日の入り").forEach { (v, label) ->
-                        Chip(label, mode == v, Palette.Pink, onClick = { onParam(v + if (llPart.isNotBlank()) "@$llPart" else "") })
+                        Chip(label, mode == v, Palette.Pine, onClick = { onParam(v + if (llPart.isNotBlank()) "@$llPart" else "") })
                     }
                 }
                 UseHereButton(llPart.isNotBlank(), onMessage) { lat, lng -> onParam("$mode@$lat,$lng") }
-                if (llPart.isBlank()) Text("場所が決まらないと、日の出・日の入りは計算できません", color = Palette.Orange, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                if (llPart.isBlank()) Text("場所が決まらないと、日の出・日の入りは計算できません", color = Palette.Amber, fontSize = 13.sp, fontWeight = FontWeight.Bold)
             }
             TriggerType.LOCATION -> {
                 val lparts = param.split("@")
                 val mode = lparts.getOrNull(0) ?: "arrive"; val llPart = lparts.getOrNull(1) ?: ""; val placeName = lparts.getOrNull(2) ?: ""
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf("arrive" to "着いたら", "leave" to "離れたら").forEach { (v, label) ->
-                        Chip(label, mode == v, Palette.Pink, onClick = { onParam("$v@$llPart@$placeName") })
+                        Chip(label, mode == v, Palette.Pine, onClick = { onParam("$v@$llPart@$placeName") })
                     }
                 }
                 UseHereButton(llPart.isNotBlank(), onMessage) { lat, lng -> onParam("$mode@$lat,$lng@$placeName") }
-                OutlinedTextField(value = placeName, onValueChange = { onParam("$mode@$llPart@$it") }, label = { Text("場所の名前（例：家）") }, modifier = Modifier.fillMaxWidth(), singleLine = true, shape = RoundedCornerShape(24.dp), colors = OutlinedTextFieldDefaults.colors(focusedContainerColor = Palette.InputFace, unfocusedContainerColor = Palette.InputFace, focusedBorderColor = Palette.Pink, unfocusedBorderColor = Palette.Line, focusedLabelColor = Palette.Pink, unfocusedLabelColor = Palette.InkSoft, focusedTextColor = Palette.Ink, unfocusedTextColor = Palette.Ink))
-                if (llPart.isBlank()) Text("場所が決まらないと動きません", color = Palette.Orange, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                OutlinedTextField(value = placeName, onValueChange = { onParam("$mode@$llPart@$it") }, label = { Text("場所の名前（例：家）") }, modifier = Modifier.fillMaxWidth(), singleLine = true, shape = RoundedCornerShape(24.dp), colors = OutlinedTextFieldDefaults.colors(focusedContainerColor = Palette.InputFace, unfocusedContainerColor = Palette.InputFace, focusedBorderColor = Palette.Pine, unfocusedBorderColor = Palette.Line, focusedLabelColor = Palette.Pine, unfocusedLabelColor = Palette.InkSoft, focusedTextColor = Palette.Ink, unfocusedTextColor = Palette.Ink))
+                if (llPart.isBlank()) Text("場所が決まらないと動きません", color = Palette.Amber, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                 Text("画面を閉じても、この場所の出入りを見ます（半径200m）", color = Palette.InkSoft, fontSize = 13.sp)
             }
             TriggerType.BATTERY_LOW -> {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf("10%", "20%", "30%", "50%").forEach { v ->
-                        Chip(v, param == v, Palette.Pink, onClick = { onParam(v) })
+                        Chip(v, param == v, Palette.Pine, onClick = { onParam(v) })
                     }
                 }
                 Text("画面を閉じても動かすには、見守る設定が要ります", color = Palette.InkSoft, fontSize = 13.sp)
@@ -409,17 +418,17 @@ private fun TriggerDetailEditor(
             TriggerType.BATTERY_RISES -> {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf("50%", "80%", "100%").forEach { v ->
-                        Chip(v, param == v, Palette.Pink, onClick = { onParam(v) })
+                        Chip(v, param == v, Palette.Pine, onClick = { onParam(v) })
                     }
                 }
                 Text("画面を閉じても動かすには、見守る設定が要ります", color = Palette.InkSoft, fontSize = 13.sp)
             }
             TriggerType.WIFI_CONNECTED -> {
-                OutlinedTextField(value = param, onValueChange = onParam, label = { Text("家のWi-Fi名（空なら、どのWi-Fiでも）") }, modifier = Modifier.fillMaxWidth(), singleLine = true, shape = RoundedCornerShape(24.dp), colors = OutlinedTextFieldDefaults.colors(focusedContainerColor = Palette.InputFace, unfocusedContainerColor = Palette.InputFace, focusedBorderColor = Palette.Pink, unfocusedBorderColor = Palette.Line, focusedLabelColor = Palette.InkSoft, unfocusedLabelColor = Palette.InkSoft, focusedTextColor = Palette.Ink, unfocusedTextColor = Palette.Ink))
+                OutlinedTextField(value = param, onValueChange = onParam, label = { Text("家のWi-Fi名（空なら、どのWi-Fiでも）") }, modifier = Modifier.fillMaxWidth(), singleLine = true, shape = RoundedCornerShape(24.dp), colors = OutlinedTextFieldDefaults.colors(focusedContainerColor = Palette.InputFace, unfocusedContainerColor = Palette.InputFace, focusedBorderColor = Palette.Pine, unfocusedBorderColor = Palette.Line, focusedLabelColor = Palette.InkSoft, unfocusedLabelColor = Palette.InkSoft, focusedTextColor = Palette.Ink, unfocusedTextColor = Palette.Ink))
                 // 今つながっている Wi-Fi 名を候補に出す（読めるときだけ）。家で設定するなら打たずに済む
                 val currentWifi = remember { Engine.currentWifiName(context) }
                 if (currentWifi != null) {
-                    if (!param.trim().equals(currentWifi, ignoreCase = true)) Chip("今のWi-Fi：$currentWifi", false, Palette.Pink, onClick = { onParam(currentWifi) })
+                    if (!param.trim().equals(currentWifi, ignoreCase = true)) Chip("今のWi-Fi：$currentWifi", false, Palette.Pine, onClick = { onParam(currentWifi) })
                 } else if (!Engine.hasLocationPermission(context)) {
                     Text("名前で見分けるには「正確な位置情報」の許可が要ります。保存後の案内で許可できます（空のままなら今でも動きます）", color = Palette.InkSoft, fontSize = 13.sp)
                 }
@@ -429,9 +438,9 @@ private fun TriggerDetailEditor(
             TriggerType.BLUETOOTH -> {
                 Text("つながったら動かす機器（選ばなければ全部）", color = Palette.Ink, fontWeight = FontWeight.Bold, fontSize = 15.sp)
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Chip("すべて", param.isBlank(), Palette.Pink, onClick = { onParam("") })
+                    Chip("すべて", param.isBlank(), Palette.Pine, onClick = { onParam("") })
                     bondedDevices.forEach { (devName, addr) ->
-                        Chip(devName, param == addr, Palette.Pink, onClick = { onParam(addr) })
+                        Chip(devName, param == addr, Palette.Pine, onClick = { onParam(addr) })
                     }
                 }
                 if (bondedDevices.isEmpty()) {
@@ -440,8 +449,8 @@ private fun TriggerDetailEditor(
                     } else {
                         Text("機器の名前を出すには「近くのデバイス」の許可が要ります（「すべて」なら今でも動きます）", color = Palette.InkSoft, fontSize = 13.sp)
                         TapTarget(onClick = onRequestBt, pressStyle = true) {
-                            Box(Modifier.clip(RoundedCornerShape(999.dp)).background(tintBrush(Palette.PinkBg)).padding(horizontal = 16.dp, vertical = 9.dp)) {
-                                Text("許可して機器を出す", color = Palette.Pink, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                            Box(Modifier.clip(RoundedCornerShape(15.dp)).background(Palette.PineBg).padding(horizontal = 16.dp, vertical = 9.dp)) {
+                                Text("許可して機器を出す", color = Palette.Pine, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                             }
                         }
                     }
@@ -449,18 +458,18 @@ private fun TriggerDetailEditor(
             }
             TriggerType.APP_LAUNCH, TriggerType.APP_CLOSED -> {
                 val selLabel = apps.firstOrNull { it.pkg == param }?.label
-                Box(Modifier.fillMaxWidth().pressable { onOpenPicker("trigger") }.glass(20, Palette.GlassCard).padding(16.dp)) {
-                    Text(if (selLabel != null) "対象のアプリ：$selLabel（タップで変更）" else "アプリを選ぶ（必須）", fontWeight = FontWeight.Bold, color = Palette.Pink, fontSize = 15.sp)
+                Box(Modifier.fillMaxWidth().pressable { onOpenPicker("trigger") }.panel(20, Palette.CardWhite).padding(16.dp)) {
+                    Text(if (selLabel != null) "対象のアプリ：$selLabel（タップで変更）" else "アプリを選ぶ（必須）", fontWeight = FontWeight.Bold, color = Palette.Pine, fontSize = 15.sp)
                 }
                 Text("画面を閉じても動かすには、見守る設定が要ります", color = Palette.InkSoft, fontSize = 13.sp)
             }
             TriggerType.NOTIFICATION_POSTED -> {
                 val npkg = param.substringBefore("|")
                 val selLabel = apps.firstOrNull { it.pkg == npkg }?.label
-                Box(Modifier.fillMaxWidth().pressable { onOpenPicker("trigger") }.glass(20, Palette.GlassCard).padding(16.dp)) {
-                    Text(if (selLabel != null) "対象のアプリ：$selLabel（タップで変更）" else "アプリを選ぶ（必須）", fontWeight = FontWeight.Bold, color = Palette.Pink, fontSize = 15.sp)
+                Box(Modifier.fillMaxWidth().pressable { onOpenPicker("trigger") }.panel(20, Palette.CardWhite).padding(16.dp)) {
+                    Text(if (selLabel != null) "対象のアプリ：$selLabel（タップで変更）" else "アプリを選ぶ（必須）", fontWeight = FontWeight.Bold, color = Palette.Pine, fontSize = 15.sp)
                 }
-                OutlinedTextField(value = param.substringAfter("|", ""), onValueChange = { onParam("$npkg|$it") }, label = { Text("キーワード（空なら全部の通知）") }, modifier = Modifier.fillMaxWidth(), singleLine = true, shape = RoundedCornerShape(24.dp), colors = OutlinedTextFieldDefaults.colors(focusedContainerColor = Palette.InputFace, unfocusedContainerColor = Palette.InputFace, focusedBorderColor = Palette.Pink, unfocusedBorderColor = Palette.Line, focusedLabelColor = Palette.Pink, unfocusedLabelColor = Palette.InkSoft, focusedTextColor = Palette.Ink, unfocusedTextColor = Palette.Ink))
+                OutlinedTextField(value = param.substringAfter("|", ""), onValueChange = { onParam("$npkg|$it") }, label = { Text("キーワード（空なら全部の通知）") }, modifier = Modifier.fillMaxWidth(), singleLine = true, shape = RoundedCornerShape(24.dp), colors = OutlinedTextFieldDefaults.colors(focusedContainerColor = Palette.InputFace, unfocusedContainerColor = Palette.InputFace, focusedBorderColor = Palette.Pine, unfocusedBorderColor = Palette.Line, focusedLabelColor = Palette.Pine, unfocusedLabelColor = Palette.InkSoft, focusedTextColor = Palette.Ink, unfocusedTextColor = Palette.Ink))
                 Text("メール・メッセージ・お支払いの通知も、ここで拾えます", color = Palette.InkSoft, fontSize = 13.sp)
             }
             TriggerType.NFC -> {
@@ -481,7 +490,7 @@ private fun TriggerDetailEditor(
             TriggerType.DND_STATE, TriggerType.POWER_SAVE, TriggerType.AIRPLANE -> {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf("on" to "ONになったら", "off" to "OFFになったら").forEach { (v, label) ->
-                        Chip(label, param == v, Palette.Pink, onClick = { onParam(v) })
+                        Chip(label, param == v, Palette.Pine, onClick = { onParam(v) })
                     }
                 }
                 Text("画面を閉じても動かすには、見守る設定が要ります", color = Palette.InkSoft, fontSize = 13.sp)
@@ -526,14 +535,14 @@ private fun UseHereButton(hasPoint: Boolean, onMessage: (String) -> Unit, onLoca
                 PermNav.openSettings(context, PermNav.appDetailsIntent(context))
             else -> launcher.launch(arrayOf(android.Manifest.permission.ACCESS_FINE_LOCATION, android.Manifest.permission.ACCESS_COARSE_LOCATION))
         }
-    }.glass(20, Palette.GlassCard).padding(16.dp)) {
+    }.panel(20, Palette.CardWhite).padding(16.dp)) {
         Text(
             when {
                 measuring -> "現在地を測っています…"
                 hasPoint -> "場所は設定済み（タップで更新）"
                 else -> "今いる場所を使う（必須）"
             },
-            fontWeight = FontWeight.Bold, color = Palette.Pink, fontSize = 15.sp
+            fontWeight = FontWeight.Bold, color = Palette.Pine, fontSize = 15.sp
         )
     }
 }
@@ -543,12 +552,12 @@ private fun ActionDetailEditor(item: ActionItem, apps: List<AppEntry>, onParam: 
     val action = item.type
     Column(Modifier.fillMaxWidth().padding(start = 8.dp, end = 4.dp, bottom = 4.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         when (action) {
-            ActionType.NOTIFICATION -> OutlinedTextField(value = item.param, onValueChange = onParam, label = { Text("通知の文（空なら「実行しました」）") }, modifier = Modifier.fillMaxWidth(), singleLine = true, shape = RoundedCornerShape(24.dp), colors = OutlinedTextFieldDefaults.colors(focusedContainerColor = Palette.InputFace, unfocusedContainerColor = Palette.InputFace, focusedBorderColor = Palette.Orange, unfocusedBorderColor = Palette.Line, focusedLabelColor = Palette.InkSoft, unfocusedLabelColor = Palette.InkSoft, focusedTextColor = Palette.Ink, unfocusedTextColor = Palette.Ink))
-            ActionType.SPEAK -> OutlinedTextField(value = item.param, onValueChange = onParam, label = { Text("読み上げる文（空なら「実行しました」）") }, modifier = Modifier.fillMaxWidth(), singleLine = true, shape = RoundedCornerShape(24.dp), colors = OutlinedTextFieldDefaults.colors(focusedContainerColor = Palette.InputFace, unfocusedContainerColor = Palette.InputFace, focusedBorderColor = Palette.Orange, unfocusedBorderColor = Palette.Line, focusedLabelColor = Palette.InkSoft, unfocusedLabelColor = Palette.InkSoft, focusedTextColor = Palette.Ink, unfocusedTextColor = Palette.Ink))
+            ActionType.NOTIFICATION -> OutlinedTextField(value = item.param, onValueChange = onParam, label = { Text("通知の文（空なら「実行しました」）") }, modifier = Modifier.fillMaxWidth(), singleLine = true, shape = RoundedCornerShape(24.dp), colors = OutlinedTextFieldDefaults.colors(focusedContainerColor = Palette.InputFace, unfocusedContainerColor = Palette.InputFace, focusedBorderColor = Palette.Amber, unfocusedBorderColor = Palette.Line, focusedLabelColor = Palette.InkSoft, unfocusedLabelColor = Palette.InkSoft, focusedTextColor = Palette.Ink, unfocusedTextColor = Palette.Ink))
+            ActionType.SPEAK -> OutlinedTextField(value = item.param, onValueChange = onParam, label = { Text("読み上げる文（空なら「実行しました」）") }, modifier = Modifier.fillMaxWidth(), singleLine = true, shape = RoundedCornerShape(24.dp), colors = OutlinedTextFieldDefaults.colors(focusedContainerColor = Palette.InputFace, unfocusedContainerColor = Palette.InputFace, focusedBorderColor = Palette.Amber, unfocusedBorderColor = Palette.Line, focusedLabelColor = Palette.InkSoft, unfocusedLabelColor = Palette.InkSoft, focusedTextColor = Palette.Ink, unfocusedTextColor = Palette.Ink))
             ActionType.LAUNCH_APP -> {
                 val selLabel = apps.firstOrNull { it.pkg == item.param }?.label
-                Box(Modifier.fillMaxWidth().pressable { onOpenPicker() }.glass(20, Palette.GlassCard).padding(16.dp)) {
-                    Text(if (selLabel != null) "起動するアプリ：$selLabel（タップで変更）" else "起動するアプリを選ぶ（必須）", fontWeight = FontWeight.Bold, color = Palette.Orange, fontSize = 15.sp)
+                Box(Modifier.fillMaxWidth().pressable { onOpenPicker() }.panel(20, Palette.CardWhite).padding(16.dp)) {
+                    Text(if (selLabel != null) "起動するアプリ：$selLabel（タップで変更）" else "起動するアプリを選ぶ（必須）", fontWeight = FontWeight.Bold, color = Palette.Amber, fontSize = 15.sp)
                 }
             }
             ActionType.WALLPAPER -> {
@@ -556,7 +565,7 @@ private fun ActionDetailEditor(item: ActionItem, apps: List<AppEntry>, onParam: 
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf("黒", "白", "ピンク", "水色", "紫", "オレンジ").forEach { v ->
                         val sel = item.param.ifBlank { "黒" } == v
-                        Chip(v, sel, Palette.Orange, onClick = { onParam(v) }, horizontal = 14.dp, fontSize = 13.sp)
+                        Chip(v, sel, Palette.Amber, onClick = { onParam(v) }, horizontal = 14.dp, fontSize = 13.sp)
                     }
                 }
             }
@@ -565,7 +574,7 @@ private fun ActionDetailEditor(item: ActionItem, apps: List<AppEntry>, onParam: 
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf("2回", "3回", "5回").forEach { v ->
                         val sel = item.param.ifBlank { "2回" } == v
-                        Chip(v, sel, Palette.Orange, onClick = { onParam(v) }, horizontal = 14.dp, fontSize = 13.sp)
+                        Chip(v, sel, Palette.Amber, onClick = { onParam(v) }, horizontal = 14.dp, fontSize = 13.sp)
                     }
                 }
             }
@@ -574,7 +583,7 @@ private fun ActionDetailEditor(item: ActionItem, apps: List<AppEntry>, onParam: 
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf("10秒", "30秒", "1分", "5分").forEach { v ->
                         val sel = item.param.ifBlank { "30秒" } == v
-                        Chip(v, sel, Palette.Orange, onClick = { onParam(v) }, horizontal = 14.dp, fontSize = 13.sp)
+                        Chip(v, sel, Palette.Amber, onClick = { onParam(v) }, horizontal = 14.dp, fontSize = 13.sp)
                     }
                 }
             }
@@ -596,7 +605,7 @@ private fun ActionDetailEditor(item: ActionItem, apps: List<AppEntry>, onParam: 
                     else -> null
                 }
                 if (fieldLabel != null) {
-                    OutlinedTextField(value = item.param, onValueChange = onParam, label = { Text(fieldLabel) }, modifier = Modifier.fillMaxWidth(), singleLine = true, shape = RoundedCornerShape(24.dp), colors = OutlinedTextFieldDefaults.colors(focusedContainerColor = Palette.InputFace, unfocusedContainerColor = Palette.InputFace, focusedBorderColor = Palette.Orange, unfocusedBorderColor = Palette.Line, focusedLabelColor = Palette.Orange, unfocusedLabelColor = Palette.InkSoft, focusedTextColor = Palette.Ink, unfocusedTextColor = Palette.Ink))
+                    OutlinedTextField(value = item.param, onValueChange = onParam, label = { Text(fieldLabel) }, modifier = Modifier.fillMaxWidth(), singleLine = true, shape = RoundedCornerShape(24.dp), colors = OutlinedTextFieldDefaults.colors(focusedContainerColor = Palette.InputFace, unfocusedContainerColor = Palette.InputFace, focusedBorderColor = Palette.Amber, unfocusedBorderColor = Palette.Line, focusedLabelColor = Palette.Amber, unfocusedLabelColor = Palette.InkSoft, focusedTextColor = Palette.Ink, unfocusedTextColor = Palette.Ink))
                 }
             }
         }

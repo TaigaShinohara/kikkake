@@ -27,7 +27,7 @@ fun ShortcutDraftCard(ai: OnDeviceAi, apps: List<AppEntry>?, onDraft: (ShortcutD
     val current = status
     if (current == OnDeviceStatus.UNAVAILABLE) return
 
-    Box(Modifier.fillMaxWidth().glass(20, Palette.GlassCard).padding(16.dp)) {
+    Box(Modifier.fillMaxWidth().panel(20, Palette.CardWhite).padding(16.dp)) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("ことばで作る", fontWeight = FontWeight.Bold, color = Palette.Ink, fontSize = 16.sp)
             if (current == null) {
@@ -43,9 +43,9 @@ fun ShortcutDraftCard(ai: OnDeviceAi, apps: List<AppEntry>?, onDraft: (ShortcutD
                 onValueChange = { request = it.take(ShortcutAi.MAX_REQUEST_CHARS); message = null },
                 label = { Text("例：22時にマナーモードにして画面を暗く") },
                 modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(24.dp), enabled = !busy,
-                colors = OutlinedTextFieldDefaults.colors(focusedContainerColor = Palette.InputFace, unfocusedContainerColor = Palette.InputFace, focusedBorderColor = Palette.Pink, unfocusedBorderColor = Palette.Line, focusedLabelColor = Palette.InkSoft, unfocusedLabelColor = Palette.InkSoft, focusedTextColor = Palette.Ink, unfocusedTextColor = Palette.Ink)
+                colors = OutlinedTextFieldDefaults.colors(focusedContainerColor = Palette.InputFace, unfocusedContainerColor = Palette.InputFace, focusedBorderColor = Palette.Pine, unfocusedBorderColor = Palette.Line, focusedLabelColor = Palette.InkSoft, unfocusedLabelColor = Palette.InkSoft, focusedTextColor = Palette.Ink, unfocusedTextColor = Palette.Ink)
             )
-            message?.let { Text(it, color = Palette.Orange, fontSize = 13.sp, lineHeight = 21.sp) }
+            message?.let { Text(it, color = Palette.Amber, fontSize = 13.sp, lineHeight = 21.sp) }
             PrimaryButton(if (busy) "組み立て中…" else "下書きを作る", modifier = Modifier.fillMaxWidth(), enabled = !busy && apps != null && request.isNotBlank()) {
                 busy = true; message = null
                 val asked = request
