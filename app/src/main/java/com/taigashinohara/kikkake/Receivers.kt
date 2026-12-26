@@ -35,10 +35,14 @@ class AlarmReceiver : BroadcastReceiver() {
             if (intent.getBooleanExtra(Engine.EXTRA_RESUME, false)) {
                 val identity = intent.getStringExtra("identity") ?: return
                 val macro = MacroStore(context).load().find { it.id == id && it.enabled && it.executionIdentity() == identity } ?: return
+                val generation = intent.getLongExtra(Engine.EXTRA_STATE_GENERATION, -1L)
+                val manual = intent.getBooleanExtra("manual", false)
+                if (!manual && macro.trigger.needsDeviceMonitor && !Engine.stateObservationActive(context, generation)) return
                 MacroRunService.start(
                     context, macro,
                     resumeIndex = intent.getIntExtra(Engine.EXTRA_RESUME_INDEX, 0),
-                    manual = intent.getBooleanExtra("manual", false)
+                    manual = manual,
+                    generation = generation, scheduledAt = intent.getLongExtra(Engine.EXTRA_SCHEDULED_AT, 0)
                 )
                 return
             }
@@ -52,7 +56,7 @@ class AlarmReceiver : BroadcastReceiver() {
                 macros
             }
             val macro = target ?: return
-            MacroRunService.start(context, macro)
+            MacroRunService.start(context, macro, scheduledAt = intent.getLongExtra(Engine.EXTRA_SCHEDULED_AT, 0))
         }
     }
 }
@@ -140,7 +144,7 @@ class BootReceiver : BroadcastReceiver() {
 internal val TriggerType.isScheduled: Boolean
     get() = this == TriggerType.TIME || this == TriggerType.SUN_EVENT
 
-internal fun Macro.scheduleIdentity() = "${trigger.name}:$triggerParam"
+internal fun Macro.scheduleIdentity() = "${trigger.name}:$triggerParam" + if (revision == 0L) "" else ":$revision"
 
 internal fun Macro.executionIdentity(): String =
     java.security.MessageDigest.getInstance("SHA-256")
@@ -154,11 +158,17 @@ class MacroRunWorker(context: Context, params: WorkerParameters) : CoroutineWork
         val identity = inputData.getString("identity")
         val macro = MacroStore(applicationContext).load().find { it.id == id && it.enabled }
         if (macro == null || identity != macro.executionIdentity()) return@withContext Result.success()
+        val generation = inputData.getLong(Engine.EXTRA_STATE_GENERATION, -1L)
+        val manual = inputData.getBoolean("manual", false)
+        if (!manual && macro.trigger.needsDeviceMonitor && !Engine.stateObservationActive(applicationContext, generation)) {
+            return@withContext Result.success()
+        }
         Engine.execute(
             applicationContext,
             macro,
             startIndex = inputData.getInt(Engine.EXTRA_RESUME_INDEX, 0),
-            manual = inputData.getBoolean("manual", false)
+            manual = manual,
+            generation = generation, scheduledAt = inputData.getLong(Engine.EXTRA_SCHEDULED_AT, 0)
         )
         Result.success()
     }
@@ -179,12 +189,17 @@ class MacroRunWorker(context: Context, params: WorkerParameters) : CoroutineWork
     companion object {
         private const val RUNNING_NOTIFICATION_ID = 0x4B4B01
 
-        fun enqueue(context: Context, macro: Macro, resumeIndex: Int = 0, manual: Boolean = false) {
+        fun enqueue(
+            context: Context, macro: Macro, resumeIndex: Int = 0, manual: Boolean = false,
+            generation: Long = Engine.stateGeneration(context), scheduledAt: Long = 0L
+        ) {
             val request = OneTimeWorkRequestBuilder<MacroRunWorker>()
                 .setInputData(workDataOf(
                     Engine.EXTRA_MACRO_ID to macro.id,
                     "identity" to macro.executionIdentity(),
                     Engine.EXTRA_RESUME_INDEX to resumeIndex,
+                    Engine.EXTRA_STATE_GENERATION to generation,
+                    Engine.EXTRA_SCHEDULED_AT to scheduledAt,
                     "manual" to manual
                 ))
                 .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)

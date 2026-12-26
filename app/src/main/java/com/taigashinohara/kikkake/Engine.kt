@@ -52,8 +52,10 @@ object Engine {
     const val CHANNEL_ID = "kikkake"
     const val EXTRA_MACRO_ID = "macro_id"
     const val EXTRA_SCHEDULE = "schedule"
+    internal const val EXTRA_SCHEDULED_AT = "scheduled_at"
     const val EXTRA_RESUME = "resume_wait"
     const val EXTRA_RESUME_INDEX = "resume_index"
+    internal const val EXTRA_STATE_GENERATION = "state_generation"
 
     fun ensureChannel(context: Context) {
         val manager = context.getSystemService(NotificationManager::class.java)
@@ -453,7 +455,10 @@ object Engine {
     }
 
     // 通知を1件出す（現在地・天気のアクション用）。成功したら true
-    private fun postNotify(context: Context, macro: Macro, text: String, action: PendingIntent? = null): Boolean {
+    private fun postNotify(
+        context: Context, macro: Macro, text: String, action: PendingIntent? = null,
+        copyIndex: Int? = null
+    ): Boolean {
         if (!canShowRunNotifications(context)) return false
         val notif = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_kikkake)
@@ -461,9 +466,11 @@ object Engine {
             .setContentText(text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
             .setContentIntent(action)
+            .apply { if (copyIndex != null) setTimeoutAfter(CopyRequest.lifetimeMs) }
             .setAutoCancel(true).build()
         return try {
-            NotificationManagerCompat.from(context).notify("macro:${macro.id}", notificationIds.incrementAndGet(), notif)
+            val tag = if (copyIndex == null) "macro:${macro.id}" else "copy:${macro.id}"
+            NotificationManagerCompat.from(context).notify(tag, copyIndex ?: notificationIds.incrementAndGet(), notif)
             true
         } catch (_: SecurityException) {
             false
@@ -522,27 +529,39 @@ object Engine {
 
     private sealed interface StepResult {
         data object Done : StepResult
-        data object WaitingForTap : StepResult
+        data class Unchanged(val note: String) : StepResult
+        data class WaitingForTap(val message: String = "通知をタップすると開きます", val copyStamp: String? = null) : StepResult
         data object WaitingForAi : StepResult
         data class Failed(val reason: String) : StepResult
         data class Deferred(val label: String, val seconds: Long) : StepResult
     }
 
-    suspend fun execute(context: Context, macro: Macro, startIndex: Int = 0, manual: Boolean = false): ExecResult {
-        return executeInternal(context, macro, manual = manual, startIndex = startIndex)
+    suspend fun execute(
+        context: Context, macro: Macro, startIndex: Int = 0, manual: Boolean = false,
+        generation: Long = stateGeneration(context), scheduledAt: Long = 0L
+    ): ExecResult {
+        return executeInternal(context, macro, manual = manual, startIndex = startIndex, generation = generation, scheduledAt = scheduledAt)
     }
 
     suspend fun executeTest(context: Context, macro: Macro): ExecResult = executeInternal(context, macro, manual = true, startIndex = 0)
 
-    private suspend fun executeInternal(context: Context, macro: Macro, manual: Boolean, startIndex: Int): ExecResult {
+    private suspend fun executeInternal(
+        context: Context, macro: Macro, manual: Boolean, startIndex: Int, generation: Long = -1L,
+        scheduledAt: Long = 0L, sourceIdentity: String? = null
+    ): ExecResult {
         fun recordRun(status: String, reason: String): ExecResult {
-            StateStore(context).recordRun(macro.name, status, reason, manual)
+            StateStore(context).recordRun(macro.name, status, reason, manual, macro.id)
             return ExecResult(reason, status)
         }
         val cal = Calendar.getInstance()
+        val safe = macro.withArrivalLightSafety()
+        val watch = (!manual || sourceIdentity != null) && macro.trigger.needsDeviceMonitor
+        if (watch && !stateObservationActive(context, generation)) {
+            return recordRun("skip", "見守りが停止しています")
+        }
         // 長い待ちの続きは、初めの実行で条件を見ている。続きではやり直さない
-        if (startIndex == 0 && !manual && !Logic.constraintOk(macro.constraintType, cal.get(Calendar.DAY_OF_WEEK), cal.get(Calendar.HOUR_OF_DAY))) {
-            return recordRun("skip", "条件に合わず見送りました（${macro.constraintType.description(macro.constraintParam)}）")
+        if (startIndex == 0 && !manual && !Logic.constraintOk(safe.constraintType, cal.get(Calendar.DAY_OF_WEEK), cal.get(Calendar.HOUR_OF_DAY))) {
+            return recordRun("skip", "条件に合わず見送りました（${safe.constraintType.description(safe.constraintParam)}）")
         }
         if (startIndex == 0 && !manual) {
             val matches = when (macro.constraintType) {
@@ -559,24 +578,37 @@ object Engine {
         val weekday = listOf("", "日", "月", "火", "水", "木", "金", "土")[cal.get(Calendar.DAY_OF_WEEK)]
         val battery = batteryLevel(context)
         val store = MacroStore(context)
-        val identity = if (manual) null else macro.executionIdentity()
+        val identity = if (manual) sourceIdentity else macro.executionIdentity()
         var aiAnswer: String? = if (startIndex > 0) StateStore(context).consumeResumeAi(macro.id) else null
-        var done = 0
-        var waiting = 0
-        var aiPending = false
+        val feedback = RunFeedback()
+        if (startIndex > 0) feedback.resume(context, macro.id)
+        val pendingTaps = feedback.pending
+        var aiPending = AI_TAP_REASON in pendingTaps || feedback.delayedAiIndex >= 0
         var skippedWait = false
-        val failures = mutableListOf<String>()
+        val failures = feedback.failures
         var deferred: StepResult.Deferred? = null
         try {
             // WorkManager に停止される前に、処理し切れなかった分を履歴に残す
             withTimeout(9 * 60_000L) {
-                val expanded = Logic.expandRepeats(macro.actions)
+                val expanded = Logic.expandRepeats(safe.actions)
+                fun inviteAi(index: Int) {
+                    feedback.delayedAiIndex = -1
+                    aiPending = postAiTapNotification(context, macro, expanded, index, generation)
+                    if (aiPending) pendingTaps += AI_TAP_REASON
+                    else failures += "AIに聞く：通知が無効か、表示できませんでした"
+                }
                 for ((index, raw) in expanded.withIndex()) {
                     if (index < startIndex) continue
+                    if (watch && !stateObservationActive(context, generation)) {
+                        failures += "見守りが停止したため、続きを中止しました"
+                        break
+                    }
                     if (identity != null && store.load().none { it.id == macro.id && it.enabled && it.executionIdentity() == identity }) {
                         failures += "自動化の編集または停止を検出しました"
                         break
                     }
+                    val delayedAi = feedback.delayedAiIndex
+                    if (delayedAi in expanded.indices && index >= Logic.aiTapAfter(expanded, delayedAi)) inviteAi(delayedAi)
                     val isCode = raw.type == ActionType.COMMAND_RUN || raw.type == ActionType.JS_RUN
                     if (!isCode && "{ai}" in raw.param && aiAnswer == null) {
                         // 通知のタップ待ちの回答を使う動作は、タップ後に回答と一緒に実行する
@@ -584,15 +616,17 @@ object Engine {
                         failures += "${raw.type.label}：今回のAIの回答がありません"
                         continue
                     }
-                    val item = if (isCode) raw else raw.copy(
+                    feedback.refreshCopies(context, macro.id)
+                    val step = feedback.adjust(raw, last = index == expanded.lastIndex)
+                    val item = if (isCode) step else step.copy(
                         param = Logic.expandVars(
-                            raw.param, date, time, weekday, battery,
+                            step.param, date, time, weekday, battery,
                             // URL に入る AI の回答は、空白や & で宛先が変わらないようエンコードする
                             aiAnswer.orEmpty().let { if (raw.type == ActionType.WEB_REQUEST) Uri.encode(it) else it }
                         )
                     )
                     val result = try {
-                        runAction(context, macro, item, manual) { aiAnswer = it; aiPending = false }
+                        runAction(context, macro, item, manual, index, scheduledAt, generation) { aiAnswer = it; aiPending = false }
                     } catch (e: CancellationException) {
                         throw e
                     } catch (_: SecurityException) {
@@ -602,21 +636,27 @@ object Engine {
                     }
                     when (result) {
                         StepResult.Done -> {
-                            done++
+                            feedback.done++
+                            feedback.recordSuccess(item)
                             // 「今すぐ試す」は待ちで止まらせない。本番の発火では、指定どおり待つ
                             if (manual && item.type == ActionType.WAIT) skippedWait = true
                         }
-                        StepResult.WaitingForTap -> waiting++
+                        is StepResult.Unchanged -> feedback.unchanged += result.note
+                        is StepResult.WaitingForTap -> {
+                            pendingTaps += result.message
+                            result.copyStamp?.let { feedback.copyStamps += it }
+                        }
                         StepResult.WaitingForAi -> {
                             aiAnswer = null
-                            if (postAiTapNotification(context, macro, expanded, index)) {
-                                waiting++
+                            if (Logic.aiTapAfter(expanded, index) > index) {
+                                feedback.delayedAiIndex = index
                                 aiPending = true
-                            } else failures += "${item.type.label}：通知が無効か、表示できませんでした"
+                            } else inviteAi(index)
                         }
                         is StepResult.Failed -> failures += "${item.type.label}：${result.reason}"
                         is StepResult.Deferred -> {
-                            scheduleDeferredWait(context, macro, index + 1, result.seconds, manual, aiAnswer)
+                            feedback.save(context, macro.id)
+                            scheduleDeferredWait(context, macro, index + 1, result.seconds, manual, aiAnswer, generation, scheduledAt)
                             deferred = result
                             return@withTimeout
                         }
@@ -633,7 +673,9 @@ object Engine {
             }
             return recordRun("wait", detail)
         }
-        if (done > 0 || waiting > 0) {
+        feedback.refreshCopies(context, macro.id)
+        val done = feedback.done
+        if (done > 0 || pendingTaps.isNotEmpty()) {
             val now = System.currentTimeMillis()
             store.update { macros -> macros.map { if (it.id == macro.id && (identity == null || it.executionIdentity() == identity)) {
                 it.copy(lastRunAt = maxOf(it.lastRunAt, now))
@@ -646,10 +688,11 @@ object Engine {
             else -> "試しなので、待ち時間は飛ばしました。$detail"
         }
         return when {
-            failures.isNotEmpty() && (done > 0 || waiting > 0) ->
-                recordRun("partial", noted((if (aiPending) "$AI_TAP_REASON " else if (waiting > 0) "一部は通知から開けます。 " else "") + reason))
+            failures.isNotEmpty() && (done > 0 || pendingTaps.isNotEmpty()) ->
+                recordRun("partial", noted((listOf(reason) + pendingTaps).joinToString("／")))
             failures.isNotEmpty() -> recordRun("fail", noted(reason))
-            waiting > 0 -> recordRun("ready", noted(if (aiPending) AI_TAP_REASON else "通知をタップすると開きます"))
+            pendingTaps.isNotEmpty() -> recordRun("ready", noted(pendingTaps.joinToString("／")))
+            feedback.unchanged.isNotEmpty() -> recordRun(if (done > 0) "ok" else "skip", noted(feedback.unchanged.joinToString("／")))
             done > 0 -> recordRun("ok", if (skippedWait) "試しなので、待ち時間は飛ばしました" else "実行しました ✓")
             else -> recordRun("skip", noted("実行できる動作がありません"))
         }
@@ -660,79 +703,36 @@ object Engine {
         macro: Macro,
         item: ActionItem,
         manual: Boolean,
+        index: Int,
+        scheduledAt: Long,
+        generation: Long,
         onAiAnswer: (String) -> Unit
     ): StepResult = when (item.type) {
         ActionType.NOTIFICATION -> postResult(postNotify(context, macro, item.param.ifBlank { "「${macro.name}」を実行しました" }))
-        ActionType.VOLUME_UP, ActionType.VOLUME_DOWN -> {
-            val audio = context.getSystemService(AudioManager::class.java)
-            val max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
-            val current = audio.getStreamVolume(AudioManager.STREAM_MUSIC)
-            val next = Logic.adjustedVolume(current, max, item.type == ActionType.VOLUME_UP)
-            audio.setStreamVolume(AudioManager.STREAM_MUSIC, next, 0)
-            StepResult.Done
-        }
-        ActionType.BRIGHTNESS_UP, ActionType.BRIGHTNESS_DOWN -> writeSettings(context) {
-            val resolver = context.contentResolver
-            val state = StateStore(context)
-            if (item.type == ActionType.BRIGHTNESS_DOWN) {
-                // 下げる前の値と自動調整モードを両方覚える。続けて下げても最初の状態を守る
-                if (SafeSettings.brightnessToRestore(state.brightnessPrev, state.brightnessModePrev) == null) {
-                    state.brightnessPrev = Settings.System.getInt(resolver, Settings.System.SCREEN_BRIGHTNESS, 140)
-                    state.brightnessModePrev = Settings.System.getInt(resolver, Settings.System.SCREEN_BRIGHTNESS_MODE, SafeSettings.BRIGHTNESS_MODE_MANUAL)
-                }
-                Settings.System.putInt(resolver, Settings.System.SCREEN_BRIGHTNESS_MODE, Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL) &&
-                    Settings.System.putInt(resolver, Settings.System.SCREEN_BRIGHTNESS, SafeSettings.DIMMED_BRIGHTNESS)
-            } else {
-                val target = SafeSettings.brightnessToRestore(state.brightnessPrev, state.brightnessModePrev)
-                if (target == null) true // 下げていなければ何も変えない（自動調整を手動に固定しない）
-                else {
-                    val ok = Settings.System.putInt(resolver, Settings.System.SCREEN_BRIGHTNESS, target.value) &&
-                        Settings.System.putInt(resolver, Settings.System.SCREEN_BRIGHTNESS_MODE, target.mode)
-                    if (ok) {
-                        state.brightnessPrev = -1
-                        state.brightnessModePrev = -1
-                    }
-                    ok
-                }
+        ActionType.VOLUME_UP, ActionType.VOLUME_DOWN, ActionType.BRIGHTNESS_UP, ActionType.BRIGHTNESS_DOWN,
+        ActionType.ROTATE_OFF, ActionType.ROTATE_ON, ActionType.SCREEN_KEEP, ActionType.SILENT, ActionType.SILENT_OFF -> {
+            var result: StepResult = StepResult.Done
+            val error = SettingUndo(context).change(macro, item, manual, scheduledAt = scheduledAt) {
+                result = StepResult.Unchanged(it)
             }
+            if (error == null) result else StepResult.Failed(error)
         }
-        ActionType.ROTATE_OFF, ActionType.ROTATE_ON -> writeSettings(context) {
-            Settings.System.putInt(context.contentResolver, Settings.System.ACCELEROMETER_ROTATION, if (item.type == ActionType.ROTATE_ON) 1 else 0)
-        }
-        ActionType.SCREEN_KEEP -> writeSettings(context) {
-            val resolver = context.contentResolver
-            val current = Settings.System.getInt(resolver, Settings.System.SCREEN_OFF_TIMEOUT)
-            val state = StateStore(context)
-            val plan = SafeSettings.screenKeep(current, state.screenTimeoutPrev, state.screenTimeoutApplied)
-            val ok = Settings.System.putInt(resolver, Settings.System.SCREEN_OFF_TIMEOUT, plan.next)
-            if (ok) {
-                state.screenTimeoutPrev = plan.saved
-                // 端末が値を丸めることがあるので、実際に入った値を覚えて次の「戻す」の判定に使う
-                state.screenTimeoutApplied = if (plan.saved > 0) Settings.System.getInt(resolver, Settings.System.SCREEN_OFF_TIMEOUT, plan.next) else -1
-            }
-            ok
-        }
-        ActionType.SILENT, ActionType.SILENT_OFF, ActionType.DND_ON, ActionType.DND_OFF -> {
+        ActionType.DND_ON, ActionType.DND_OFF -> {
             if (!hasDndAccess(context)) {
                 StepResult.Failed("おやすみモードへのアクセスを許可してください")
             } else {
-                if (item.type == ActionType.SILENT || item.type == ActionType.SILENT_OFF) {
-                    context.getSystemService(AudioManager::class.java).ringerMode =
-                        if (item.type == ActionType.SILENT) AudioManager.RINGER_MODE_SILENT else AudioManager.RINGER_MODE_NORMAL
-                } else {
-                    // 「優先する通知のみ」にする。何を通すかは端末のおやすみモード設定に従い、通常はアラームが鳴る
-                    // （以前の「通知なし」はアラームまで止め、寝坊につながった）。
-                    // Android 15 以降（targetSdk 35+）は端末全体ではなく、このアプリの暗黙の自動ルールを ON／OFF する。
-                    // 解除（ALL）もこのアプリのルールを止めるだけで、利用者や他アプリが入れたおやすみモードは残る
-                    val on = item.type == ActionType.DND_ON
-                    StateStore(context).apply {
-                        dndSelfSetAt = System.currentTimeMillis()
-                        dndSelfSetOn = on
-                    }
-                    context.getSystemService(NotificationManager::class.java).setInterruptionFilter(
-                        if (on) NotificationManager.INTERRUPTION_FILTER_PRIORITY else NotificationManager.INTERRUPTION_FILTER_ALL
-                    )
+                // 「優先する通知のみ」にする。何を通すかは端末のおやすみモード設定に従い、通常はアラームが鳴る
+                // （以前の「通知なし」はアラームまで止め、寝坊につながった）。
+                // Android 15 以降（targetSdk 35+）は端末全体ではなく、このアプリの暗黙の自動ルールを ON／OFF する。
+                // 解除（ALL）もこのアプリのルールを止めるだけで、利用者や他アプリが入れたおやすみモードは残る
+                val on = item.type == ActionType.DND_ON
+                StateStore(context).apply {
+                    dndSelfSetAt = System.currentTimeMillis()
+                    dndSelfSetOn = on
                 }
+                context.getSystemService(NotificationManager::class.java).setInterruptionFilter(
+                    if (on) NotificationManager.INTERRUPTION_FILTER_PRIORITY else NotificationManager.INTERRUPTION_FILTER_ALL
+                )
                 StepResult.Done
             }
         }
@@ -793,7 +793,7 @@ object Engine {
             if (id == null) StepResult.Failed("端末にライトがありません")
             else {
                 val state = StateStore(context)
-                val next = !currentTorchOn(camera, id, state.torchOn)
+                val next = item.param == "on" || !currentTorchOn(camera, id, state.torchOn)
                 camera.setTorchMode(id, next)
                 state.torchOn = next
                 StepResult.Done
@@ -820,23 +820,24 @@ object Engine {
                 bitmap.recycle()
             }
         }
-        ActionType.CALENDAR_ADD -> addCalendarEvent(context, item.param.ifBlank { macro.name })
+        ActionType.CALENDAR_ADD -> if (item.isMeetingDraft) inviteCalendarReview(context, macro)
+            else addCalendarEvent(context, item.param.ifBlank { macro.name })
         ActionType.MEMO_SAVE -> {
-            val directory = context.getExternalFilesDir(android.os.Environment.DIRECTORY_DOCUMENTS) ?: context.filesDir
-            val time = java.text.SimpleDateFormat("yyyy/MM/dd HH:mm", Locale.JAPAN).format(java.util.Date())
-            synchronized(memoLock) {
-                java.io.File(directory, "kikkake-memo.txt").appendText("$time ${item.param.ifBlank { macro.name }}\n")
-            }
+            MemoLog.append(context, item.param.ifBlank { macro.name })
             StepResult.Done
         }
         ActionType.CLIPBOARD_COPY -> {
             val text = item.param
             if (text.isBlank()) StepResult.Failed("コピーする文を設定してください")
             else if (Build.VERSION.SDK_INT >= 29 && !manual) {
-                // Android 10 以降、アプリが前面に無いコピーは無視される。成功扱いにせず、文は通知で渡す
-                val posted = postNotify(context, macro, text)
-                if (posted) StepResult.Failed("裏からはコピーできないので、通知に文を出しました")
-                else StepResult.Failed("裏からはコピーできません。通知も出せませんでした")
+                val token = java.util.UUID.randomUUID().toString()
+                val tap = CopyRequest.create(context, macro, index, text, generation, token)
+                if (postNotify(context, macro, CopyRequest.NOTE, tap, copyIndex = index))
+                    StepResult.WaitingForTap(CopyRequest.NOTE, "$index:$token")
+                else {
+                    tap.cancel()
+                    StepResult.Failed("通知を許可すると、タップしてコピーできます")
+                }
             } else {
                 val clipboard = context.getSystemService(android.content.ClipboardManager::class.java)
                 clipboard.setPrimaryClip(android.content.ClipData.newPlainText("kikkake", text))
@@ -901,22 +902,16 @@ object Engine {
     }
 
     private val playingTones = mutableListOf<android.media.Ringtone>()
-    private val memoLock = Any()
-
-    private inline fun writeSettings(context: Context, write: () -> Boolean): StepResult = when {
-        !canWriteSettings(context) -> StepResult.Failed("システム設定の変更を許可してください")
-        write() -> StepResult.Done
-        else -> StepResult.Failed("端末が設定の変更を拒否しました")
-    }
 
     private const val AI_TAP_REASON = "端末AIはアプリを開いている時だけ使えます。通知をタップすると回答します"
     internal const val EXTRA_AI_TAP = "ai_tap_token"
     internal const val EXTRA_AI_INDEX = "ai_tap_index"
 
     // 裏で拒否された質問を、通知のタップでアプリを開いてから実行できるようにする
-    private fun postAiTapNotification(context: Context, macro: Macro, expanded: List<ActionItem>, index: Int): Boolean {
+    private fun postAiTapNotification(context: Context, macro: Macro, expanded: List<ActionItem>, index: Int, generation: Long): Boolean {
         val token = java.util.UUID.randomUUID().toString()
-        StateStore(context).saveAiTap(macro.id, index, token, macro.executionIdentity())
+        val stamp = if (macro.trigger.needsDeviceMonitor) "$generation:" else ""
+        StateStore(context).saveAiTap(macro.id, index, token, stamp + macro.executionIdentity())
         val intent = Intent(context, MainActivity::class.java)
             .setData(Uri.parse("kikkake://ai/${macro.id}/$index"))
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
@@ -929,16 +924,24 @@ object Engine {
     }
 
     // 通知タップで開いた画面から呼ぶ。対象外の intent は null。通知1件につき1回だけ実行する
-    fun takeAiTap(context: Context, intent: Intent): Macro? {
+    internal data class AiTap(val macro: Macro, val identity: String, val generation: Long)
+    internal fun takeAiTap(context: Context, intent: Intent): AiTap? {
         val token = intent.getStringExtra(EXTRA_AI_TAP) ?: return null
         intent.removeExtra(EXTRA_AI_TAP)
         val id = intent.getLongExtra(EXTRA_MACRO_ID, -1L)
         val index = intent.getIntExtra(EXTRA_AI_INDEX, -1)
-        val identity = StateStore(context).consumeAiTap(id, index, token) ?: return null
-        val macro = MacroStore(context).load().find { it.id == id && it.executionIdentity() == identity } ?: return null
+        val saved = StateStore(context).consumeAiTap(id, index, token) ?: return null
+        val identity = saved.substringAfter(':')
+        val macro = MacroStore(context).load().find { it.id == id && it.enabled && it.executionIdentity() == identity } ?: return null
+        val generation = saved.substringBefore(':').toLongOrNull() ?: -1L
+        if (macro.trigger.needsDeviceMonitor && !stateObservationActive(context, generation)) return null
         val actions = Logic.aiStepWithFollowUps(Logic.expandRepeats(macro.actions), index)
-        return if (actions.isEmpty()) null else macro.copy(actions = actions)
+        return if (actions.isEmpty()) null else AiTap(macro.copy(actions = actions), identity, generation)
     }
+
+    internal suspend fun executeAiTap(context: Context, tap: AiTap): ExecResult =
+        executeInternal(context, tap.macro, manual = true, startIndex = 0,
+            generation = tap.generation, sourceIdentity = tap.identity)
 
     private fun postResult(posted: Boolean): StepResult =
         if (posted) StepResult.Done else StepResult.Failed("通知が無効か、表示できませんでした")
@@ -965,8 +968,26 @@ object Engine {
             if (opened != null) return if (opened) StepResult.Done else StepResult.Failed("開けるアプリがありません")
         }
         val tap = PendingIntent.getActivity(context, notificationIds.incrementAndGet(), intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_ONE_SHOT)
-        return if (postNotify(context, macro, "$label：通知をタップして開く", tap)) StepResult.WaitingForTap
+        return if (postNotify(context, macro, "$label：通知をタップして開く", tap)) StepResult.WaitingForTap()
         else StepResult.Failed("通知を許可すると、通知から開けます")
+    }
+
+    // 「会議」という言葉だけでは日時も開催の有無も分からない。書き込みはカレンダーの保存操作に任せる。
+    private fun inviteCalendarReview(context: Context, macro: Macro): StepResult {
+        val now = System.currentTimeMillis()
+        val intent = Intent(Intent.ACTION_INSERT, CalendarContract.Events.CONTENT_URI)
+            .putExtra(CalendarContract.Events.TITLE, "会議")
+            .putExtra(CalendarContract.EXTRA_EVENT_BEGIN_TIME, now)
+            .putExtra(CalendarContract.EXTRA_EVENT_END_TIME, now + TimeUnit.HOURS.toMillis(1))
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (intent.resolveActivity(context.packageManager) == null) {
+            return StepResult.Failed("予定を作成できるカレンダーアプリがありません")
+        }
+        val tap = PendingIntent.getActivity(context, notificationIds.incrementAndGet(), intent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_ONE_SHOT)
+        val message = "未登録です。通知をタップし、仮の日時（通知時点から1時間）と保存先を確認して保存してください"
+        return if (postNotify(context, macro, message, tap)) StepResult.WaitingForTap(message)
+        else StepResult.Failed("通知を許可すると、カレンダーで日時と保存先を確認できます")
     }
 
     private fun addCalendarEvent(context: Context, title: String): StepResult {
@@ -1095,12 +1116,17 @@ object Engine {
     }
 
     // 20分のような長い待ちは、9分の実行枠の中で眠らない。続きはアラームで起こす
-    fun scheduleDeferredWait(context: Context, macro: Macro, resumeIndex: Int, seconds: Long, manual: Boolean, aiAnswer: String?) {
+    fun scheduleDeferredWait(
+        context: Context, macro: Macro, resumeIndex: Int, seconds: Long, manual: Boolean,
+        aiAnswer: String?, generation: Long = stateGeneration(context), scheduledAt: Long = 0L
+    ) {
         StateStore(context).saveResumeAi(macro.id, aiAnswer)
         val intent = resumeIntent(context, macro.id)
             .putExtra(EXTRA_MACRO_ID, macro.id)
             .putExtra(EXTRA_RESUME, true)
             .putExtra(EXTRA_RESUME_INDEX, resumeIndex)
+            .putExtra(EXTRA_STATE_GENERATION, generation)
+            .putExtra(EXTRA_SCHEDULED_AT, scheduledAt)
             .putExtra("identity", macro.executionIdentity())
             .putExtra("manual", manual)
         val pending = PendingIntent.getBroadcast(context, 1, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
@@ -1123,6 +1149,7 @@ object Engine {
             pending.cancel()
         }
         StateStore(context).saveResumeAi(id, null)
+        RunFeedback.clear(context, id)
     }
 
     private fun resumeIntent(context: Context, id: Long) =
@@ -1144,6 +1171,7 @@ object Engine {
         cancelLegacyAlarm(context, macro.id)
         val alarmManager = context.getSystemService(AlarmManager::class.java)
         val intent = alarmIntent(context, macro.id).putExtra(EXTRA_SCHEDULE, macro.scheduleIdentity())
+            .putExtra(EXTRA_SCHEDULED_AT, time.toInstant().toEpochMilli())
         val pending = PendingIntent.getBroadcast(context, 0, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         val triggerAt = time.toInstant().toEpochMilli()
         try {
@@ -1184,6 +1212,7 @@ object Engine {
     }
 
     fun syncAlarm(context: Context, id: Long) {
+        CopyRequest.cancel(context, id)
         // 編集やオフで、眠り中の「続き」を起こさない
         cancelDeferredWait(context, id)
         MacroStore(context).update { all ->
@@ -1204,6 +1233,9 @@ object Engine {
     }
 
     fun rescheduleAll(context: Context, force: Boolean = false) {
+        val undo = SettingUndo(context)
+        undo.reschedule()
+        if (!DeviceMonitorService.running.value) undo.finishReading()
         MacroStore(context).update { macros ->
             val state = StateStore(context)
             val mode = if (canExactAlarm(context)) 1 else 0
@@ -1216,9 +1248,27 @@ object Engine {
         PlaceFences.sync(context, force)
     }
 
+    // 停止と再開をまたぐ予約は、見守りが再度オンでも古い世代として破棄する。
+    internal fun stateGeneration(context: Context): Long =
+        context.getSharedPreferences("state", Context.MODE_PRIVATE).getLong(EXTRA_STATE_GENERATION, 0L)
+
+    internal fun stateObservationActive(context: Context, generation: Long): Boolean =
+        StateStore(context).deviceMonitoringEnabled && generation == stateGeneration(context)
+
+    internal fun resetStateObservation(context: Context) = synchronized(stateEdgesLock) {
+        val state = StateStore(context)
+        state.stateDnd = -1
+        state.statePowerSave = -1
+        state.stateAirplane = -1
+        context.getSharedPreferences("state", Context.MODE_PRIVATE).edit()
+            .putLong(EXTRA_STATE_GENERATION, stateGeneration(context) + 1L).apply()
+        if (state.deviceMonitoringEnabled) checkStateEdges(context)
+    }
+
     // 端末状態（集中モード／省電力／機内モード）のエッジ検出。レシーバーと定期チェックの両方から呼ばれる
     fun checkStateEdges(context: Context) = synchronized(stateEdgesLock) {
         val st = StateStore(context)
+        if (!st.deviceMonitoringEnabled) return@synchronized
         try {
             val nm = context.getSystemService(NotificationManager::class.java)
             val dndOn = nm.currentInterruptionFilter != NotificationManager.INTERRUPTION_FILTER_ALL && nm.currentInterruptionFilter != NotificationManager.INTERRUPTION_FILTER_UNKNOWN
@@ -1253,7 +1303,11 @@ object Engine {
     fun enqueueWifi(context: Context, ssid: String?, includeUnfiltered: Boolean) {
         MacroStore(context).load().filter {
             it.enabled && it.trigger == TriggerType.WIFI_CONNECTED &&
-                if (it.triggerParam.isBlank()) includeUnfiltered else Logic.wifiNameMatches(it.triggerParam, ssid)
+                when {
+                    it.triggerParam.isBlank() -> !it.needsTargetChoice && includeUnfiltered
+                    it.triggerParam == "*" -> includeUnfiltered
+                    else -> Logic.wifiNameMatches(it.triggerParam, ssid)
+                }
         }.forEach { MacroRunWorker.enqueue(context, it) }
     }
 
@@ -1265,7 +1319,10 @@ object Engine {
 
     fun onBluetoothConnected(context: Context, address: String?) {
         MacroStore(context).load().filter {
-            it.enabled && it.trigger == TriggerType.BLUETOOTH && (it.triggerParam.isBlank() || it.triggerParam == address)
+            it.enabled && it.trigger == TriggerType.BLUETOOTH && when {
+                it.triggerParam.isBlank() -> !it.needsTargetChoice
+                else -> it.triggerParam == "*" || it.triggerParam == address
+            }
         }.forEach { MacroRunWorker.enqueue(context, it) }
     }
 
@@ -1363,6 +1420,7 @@ object Engine {
         val state = StateStore(context)
         state.lastUsageCheck = System.currentTimeMillis()
         state.lastFgPkg = ""
+        SettingUndo(context).finishReading()
     }
 
     fun checkAppEvents(context: Context) {
@@ -1398,6 +1456,8 @@ object Engine {
                 if (next == foreground) continue
                 val closed = foreground
                 foreground = next
+                state.lastFgPkg = next
+                SettingUndo(context).finishReading(next)
                 if (closed.isNotBlank()) targets.filter { it.trigger == TriggerType.APP_CLOSED && it.triggerParam == closed }
                     .forEach { MacroRunWorker.enqueue(context, it) }
                 if (next.isNotBlank()) targets.filter { it.trigger == TriggerType.APP_LAUNCH && it.triggerParam == next }

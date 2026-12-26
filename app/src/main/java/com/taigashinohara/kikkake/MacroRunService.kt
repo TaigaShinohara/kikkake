@@ -31,6 +31,8 @@ class MacroRunService : Service() {
         val identity = intent?.getStringExtra(EXTRA_IDENTITY)
         val resumeIndex = intent?.getIntExtra(Engine.EXTRA_RESUME_INDEX, 0) ?: 0
         val manual = intent?.getBooleanExtra(EXTRA_MANUAL, false) ?: false
+        val generation = intent?.getLongExtra(Engine.EXTRA_STATE_GENERATION, -1L) ?: -1L
+        val scheduledAt = intent?.getLongExtra(Engine.EXTRA_SCHEDULED_AT, 0) ?: 0L
         val foreground = try {
             val type = if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SHORT_SERVICE else 0
             ServiceCompat.startForeground(this, NOTIFICATION_ID, runningNotification(this), type)
@@ -41,14 +43,16 @@ class MacroRunService : Service() {
         }
         val app = applicationContext
         if (!foreground) {
-            current(app, id, identity)?.let { MacroRunWorker.enqueue(app, it, resumeIndex, manual) }
+            current(app, id, identity)?.let { MacroRunWorker.enqueue(app, it, resumeIndex, manual, generation, scheduledAt) }
             if (active == 0) stopSelf(startId)
             return START_NOT_STICKY
         }
         active++
         scope.launch {
             try {
-                current(app, id, identity)?.let { Engine.execute(app, it, startIndex = resumeIndex, manual = manual) }
+                current(app, id, identity)?.let {
+                    Engine.execute(app, it, startIndex = resumeIndex, manual = manual, generation = generation, scheduledAt = scheduledAt)
+                }
             } finally {
                 withContext(Dispatchers.Main) { finishOne() }
             }
@@ -86,19 +90,24 @@ class MacroRunService : Service() {
             ContextCompat.startForegroundService(context, intent)
         }
 
-        fun start(context: Context, macro: Macro, resumeIndex: Int = 0, manual: Boolean = false) {
+        fun start(
+            context: Context, macro: Macro, resumeIndex: Int = 0, manual: Boolean = false,
+            generation: Long = Engine.stateGeneration(context), scheduledAt: Long = 0L
+        ) {
             val intent = Intent(context, MacroRunService::class.java)
                 .putExtra(Engine.EXTRA_MACRO_ID, macro.id)
                 .putExtra(EXTRA_IDENTITY, macro.executionIdentity())
                 .putExtra(Engine.EXTRA_RESUME_INDEX, resumeIndex)
+                .putExtra(Engine.EXTRA_STATE_GENERATION, generation)
                 .putExtra(EXTRA_MANUAL, manual)
+                .putExtra(Engine.EXTRA_SCHEDULED_AT, scheduledAt)
             try {
                 startForeground(context, intent)
             } catch (_: IllegalStateException) {
                 // Android 12 以降で例外に当たらない時（正確なアラームの許可なし等）は ForegroundServiceStartNotAllowedException
-                MacroRunWorker.enqueue(context, macro, resumeIndex, manual)
+                MacroRunWorker.enqueue(context, macro, resumeIndex, manual, generation, scheduledAt)
             } catch (_: SecurityException) {
-                MacroRunWorker.enqueue(context, macro, resumeIndex, manual)
+                MacroRunWorker.enqueue(context, macro, resumeIndex, manual, generation, scheduledAt)
             }
         }
 

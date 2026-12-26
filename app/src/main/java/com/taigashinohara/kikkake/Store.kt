@@ -4,7 +4,7 @@ import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
 
-data class RunEntry(val name: String, val time: Long, val status: String, val detail: String, val manual: Boolean? = null)
+data class RunEntry(val name: String, val time: Long, val status: String, val detail: String, val manual: Boolean? = null, val macroId: Long? = null)
 
 private fun decodeRunLog(raw: String): List<RunEntry> = if (raw.startsWith("[")) {
     runCatching {
@@ -12,7 +12,7 @@ private fun decodeRunLog(raw: String): List<RunEntry> = if (raw.startsWith("["))
         List(rows.length()) { index ->
             val row = rows.getJSONObject(index)
             RunEntry(row.getString("name"), row.getLong("time"), row.getString("status"), row.getString("detail"),
-                row.opt("manual") as? Boolean)
+                row.opt("manual") as? Boolean, (row.opt("macroId") as? Number)?.toLong())
         }
     }.getOrDefault(emptyList())
 } else {
@@ -70,8 +70,11 @@ class MacroStore(context: Context) {
                 constraintType = ConstraintType.valueOf(o.optString("constraint", "NONE")),
                 constraintParam = o.optString("constraintParam", ""),
                 enabled = o.optBoolean("enabled", true),
-                lastRunAt = o.optLong("lastRunAt", 0L)
-            )
+                lastRunAt = o.optLong("lastRunAt", 0L),
+                templateName = o.optString("templateName", "").ifBlank { null },
+                autoNamed = o.optBoolean("autoNamed", false),
+                revision = o.optLong("revision", 0L)
+            ).withArrivalLightSafety()
         }
     }
 
@@ -147,17 +150,7 @@ class MacroStore(context: Context) {
             val parsed = runCatching { parseMacroList(stored) }.getOrNull()
             if (parsed == null || parsed.second) preserveUnreadable(stored)
         }
-        val arr = JSONArray()
-        list.forEach { m ->
-            val aArr = JSONArray()
-            m.actions.forEach { a -> aArr.put(JSONObject().apply { put("type", a.type.name); put("param", a.param) }) }
-            arr.put(JSONObject().apply {
-                put("id", m.id); put("name", m.name); put("trigger", m.trigger.name)
-                put("param", m.triggerParam); put("actions", aArr)
-                put("constraint", m.constraintType.name); put("constraintParam", m.constraintParam); put("enabled", m.enabled); put("lastRunAt", m.lastRunAt)
-            })
-        }
-        val raw = arr.toString()
+        val raw = exportJson(list)
         prefs.edit().putString("list", raw).apply()
         cachedRaw = raw
         cachedList = list.map { it.copy(actions = it.actions.toList()) }
@@ -174,6 +167,9 @@ fun exportJson(list: List<Macro>): String {
             put("id", m.id); put("name", m.name); put("trigger", m.trigger.name)
             put("param", m.triggerParam); put("actions", aArr)
             put("constraint", m.constraintType.name); put("constraintParam", m.constraintParam); put("enabled", m.enabled); put("lastRunAt", m.lastRunAt)
+            m.templateName?.let { put("templateName", it) }
+            if (m.autoNamed) put("autoNamed", true)
+            if (m.revision != 0L) put("revision", m.revision)
         })
     }
     return arr.toString()
@@ -232,14 +228,17 @@ fun importJson(raw: String): List<Macro>? {
                 actions = actions,
                 constraintType = ConstraintType.valueOf(o.optString("constraint", "NONE")),
                 constraintParam = o.optString("constraintParam", ""),
-                enabled = false, lastRunAt = 0L
-            ))
+                enabled = false, lastRunAt = 0L, templateName = o.optString("templateName", "").ifBlank { null },
+                autoNamed = o.optBoolean("autoNamed", false),
+                revision = o.optLong("revision", 0L)
+            ).withArrivalLightSafety())
         }
         out
     } catch (e: Exception) { null }
 }
 
 class StateStore(context: Context) {
+    private val appContext = context.applicationContext
     private companion object {
         val runLogLock = Any()
     }
@@ -263,7 +262,12 @@ class StateStore(context: Context) {
     var deviceMonitoringEnabled: Boolean
         get() = if (settings.contains("deviceMonitoringEnabled")) settings.getBoolean("deviceMonitoringEnabled", false)
             else prefs.getBoolean("deviceMonitoringEnabled", false).also { settings.edit().putBoolean("deviceMonitoringEnabled", it).apply() }
-        set(value) = settings.edit().putBoolean("deviceMonitoringEnabled", value).apply()
+        set(value) {
+            if (value == deviceMonitoringEnabled) return
+            settings.edit().putBoolean("deviceMonitoringEnabled", value).apply()
+            Engine.resetStateObservation(appContext)
+            if (!value) SettingUndo(context = appContext).finishReading()
+        }
     var alarmMode: Int
         get() = prefs.getInt("alarmMode", -1)
         set(value) = prefs.edit().putInt("alarmMode", value).apply()
@@ -286,6 +290,7 @@ class StateStore(context: Context) {
         get() = decodeRunLog(prefs.getString("runLog", "").orEmpty())
 
     fun recentRuns(): List<RunEntry> = runHistory.take(5)
+    fun runsFor(macroId: Long): List<RunEntry> = runHistory.filter { it.macroId == macroId }
 
     fun observe(onChange: (String?) -> Unit): () -> Unit {
         val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key -> onChange(key) }
@@ -297,9 +302,9 @@ class StateStore(context: Context) {
         }
     }
 
-    fun recordRun(name: String, status: String, detail: String, manual: Boolean? = null) = synchronized(runLogLock) {
+    fun recordRun(name: String, status: String, detail: String, manual: Boolean? = null, macroId: Long? = null) = synchronized(runLogLock) {
         val rows = JSONArray()
-        val entries = (listOf(RunEntry(name, System.currentTimeMillis(), status, detail, manual)) + runHistory).take(20)
+        val entries = (listOf(RunEntry(name, System.currentTimeMillis(), status, detail, manual, macroId)) + runHistory).take(20)
         for (entry in entries) {
             rows.put(JSONObject().apply {
                 put("name", entry.name)
@@ -307,6 +312,7 @@ class StateStore(context: Context) {
                 put("status", entry.status)
                 put("detail", entry.detail.take(1_000))
                 entry.manual?.let { put("manual", it) }
+                entry.macroId?.let { put("macroId", it) }
             })
         }
         prefs.edit().putString("runLog", rows.toString()).apply()
