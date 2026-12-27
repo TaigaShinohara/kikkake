@@ -66,16 +66,19 @@ class FirstTryTest {
         shot("try_next")
         rule.onNodeWithText("「充電中だけ」の門をつける").performScrollTo()
 
-        shadowOf(app.getSystemService(Vibrator::class.java)).let { app.getSystemService(Vibrator::class.java).cancel() }
+        org.robolectric.shadows.ShadowVibrator.reset()
         tap("「充電中だけ」の門をつける")
         pass(12_000)
         rule.onNodeWithText("門で止まりました").assertIsDisplayed()
         rule.onNodeWithText("夜の着信音にも使ってみる").assertDoesNotExist()
         shot("try_stopped")
+        assertFalse("門で止まったら動かさない", vibrated)
 
         battery(BatteryManager.BATTERY_PLUGGED_USB)
         tap("もう一度")
-        pass(12_000)
+        pass(2_000)
+        assertFalse("止まった後のやり直しでも、待つ間は動かさない", vibrated)
+        pass(10_000)
         rule.onNodeWithText("門を通りました").assertIsDisplayed()
         assertTrue(MacroStore(app).load().isEmpty())
         assertTrue(StateStore(app).recentRuns().isEmpty())
@@ -229,10 +232,15 @@ class FirstTryTest {
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], qualifiers = "w411dp-h891dp")
 @OptIn(ExperimentalTestApi::class)
-class FastMotionTest {
-    @get:Rule val rule = createAndroidComposeRule<ComponentActivity>(object : MotionDurationScale { override val scaleFactor = .5f })
+class MotionScaleTest {
+    private var scale = .5f
+    @get:Rule val rule = createAndroidComposeRule<ComponentActivity>(object : MotionDurationScale { override val scaleFactor get() = scale })
 
-    @Test fun phoneMovesWhenTheMarbleHits() {
+    @Test fun fasterAnimationsStayInStep() = hitsAfter(ROLL / 2)
+    @Test fun slowerAnimationsStayInStep() { scale = 2f; hitsAfter(ROLL * 2) }
+    @Test fun noAnimationsStillMovesThePhone() { scale = 0f; hitsAfter(0) }
+
+    private fun hitsAfter(ms: Int) {
         val vibrator = shadowOf(ApplicationProvider.getApplicationContext<Context>().getSystemService(Vibrator::class.java))
         rule.mainClock.autoAdvance = false
         rule.setContent { KikkakeTestTheme { FirstTry() } }
@@ -244,6 +252,7 @@ class FastMotionTest {
         }
         val rolled = waitUntil { rule.onAllNodesWithText("きた！").fetchSemanticsNodes().isNotEmpty() }
         val moved = waitUntil { vibrator.pattern != null }
-        assertEquals((ROLL / 2).toDouble(), (moved - rolled).toDouble(), 50.0)
+        waitUntil { rule.onAllNodesWithText("できた！").fetchSemanticsNodes().isNotEmpty() }
+        assertEquals(ms.toDouble(), (moved - rolled).toDouble(), 50.0)
     }
 }

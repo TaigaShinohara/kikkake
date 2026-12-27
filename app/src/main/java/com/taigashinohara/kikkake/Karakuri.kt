@@ -125,7 +125,7 @@ private fun ramp(y: Float) = Path().apply {
 internal fun Karakuri(
     trigger: TriggerType, param: String, actions: List<ActionItem>, condition: ConstraintType,
     height: Int = 148, enabled: Boolean = true, run: Long = 0L, preview: Boolean = false, blocked: Boolean = false,
-    onStage: (Int) -> Unit = {}
+    onImpact: () -> Unit = {}, onFinish: () -> Unit = {}, onStage: (Int) -> Unit = {}
 ) {
     val parts = remember(actions) { actions.take(DISPLAY_PARTS).map { it.type } }
     val dark = Palette.isDark
@@ -143,11 +143,20 @@ internal fun Karakuri(
     val progress = remember { Animatable(0f) }
     val initialRun = remember { run }
     val duration = cycleMs(if (blocked) 1 else parts.size)
-    LaunchedEffect(run, blocked) {
+    val impact by rememberUpdatedState(onImpact)
+    val finish by rememberUpdatedState(onFinish)
+    // 動かすのは run が変わった時だけ。門の状態を戻しただけでは転がさない
+    LaunchedEffect(run) {
         if (run != initialRun && run != 0L) {
+            var hit = false
             progress.snapTo(0f)
-            progress.animateTo(duration.toFloat(), tween(duration, easing = LinearEasing))
+            progress.animateTo(duration.toFloat(), tween(duration, easing = LinearEasing)) {
+                // 時間ではなく描いた玉の位置で知らせる。動き出しの遅れや端末の倍率に左右されない
+                if (!hit && value >= ROLL) { hit = true; impact() }
+            }
+            if (!hit) impact()
             progress.snapTo(0f)
+            finish()
         }
     }
     val report by rememberUpdatedState(onStage)

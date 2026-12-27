@@ -17,7 +17,6 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
@@ -31,7 +30,6 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import java.util.Locale
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
@@ -44,8 +42,8 @@ private const val VOLUME_CHANGED = "android.media.VOLUME_CHANGED_ACTION"
 private fun Context.mediaMuted() =
     getSystemService(AudioManager::class.java)?.getStreamVolume(AudioManager.STREAM_MUSIC) == 0
 
-// 端末の「アニメーションの長さ」を変えていても、玉が当たる瞬間と端末の動きをそろえる
-internal fun Int.scaledBy(factor: Float): Long = (this * factor).toLong()
+// 1回ぶんの玉の動き。当たった時と、動き終わった時を待つ
+private class MarbleRun { val hit = CompletableDeferred<Unit>(); val finished = CompletableDeferred<Unit>() }
 
 internal enum class TryPhase { CHOOSE, WAITING, ROLLING, RESULT }
 internal enum class TryResult { WORKED, STOPPED, FAILED }
@@ -80,6 +78,7 @@ internal fun FirstTry(onNext: (() -> Unit)? = null) {
     var left by remember { mutableIntStateOf(TRY_SECONDS) }
     var stopped by remember { mutableStateOf(false) }
     var pulse by remember { mutableLongStateOf(0L) }
+    var marble by remember { mutableStateOf<MarbleRun?>(null) }
     var stage by remember { mutableIntStateOf(-1) }
     var outcome by remember { mutableStateOf<TryOutcome?>(null) }
 
@@ -125,13 +124,14 @@ internal fun FirstTry(onNext: (() -> Unit)? = null) {
         try {
             if (cable) snapshotFlow { plugged }.first { it == waitForPlug }
             else for (second in TRY_SECONDS downTo 1) { left = second; delay(1_000) }
-            val motion = currentCoroutineContext()[MotionDurationScale]?.scaleFactor ?: 1f
             val passed = !gate || Engine.isCharging(context)
             stopped = !passed
             phase = TryPhase.ROLLING
+            val rolling = MarbleRun()
+            marble = rolling
             pulse++
             // 玉が装置に当たる瞬間に、端末も動かす
-            delay(ROLL.scaledBy(motion))
+            rolling.hit.await()
             val cause = if (!cable) "${TRY_SECONDS}秒たった" else if (waitForPlug) "ケーブルを挿した" else "ケーブルを抜いた"
             val failure = when {
                 !passed -> null
@@ -139,7 +139,7 @@ internal fun FirstTry(onNext: (() -> Unit)? = null) {
                 Engine.vibrate(context) -> null
                 else -> "この端末では振動を出せません。「声で話す」でも試せます。"
             }
-            delay((cycleMs(1) - ROLL).scaledBy(motion))
+            rolling.finished.await()
             outcome = tryOutcome(cause, action, gate, passed, failure)
             phase = TryPhase.RESULT
         } finally { speaker?.close() }
@@ -154,7 +154,8 @@ internal fun FirstTry(onNext: (() -> Unit)? = null) {
     Column(Modifier.fillMaxWidth().panel(20, Palette.CardWhite)) {
         Box(Modifier.bringIntoViewRequester(machine)) {
             Karakuri(trigger, "00:10", actions, if (gate) ConstraintType.CHARGING else ConstraintType.NONE,
-                height = 150, run = pulse, preview = true, blocked = stopped, onStage = { stage = it })
+                height = 150, run = pulse, preview = true, blocked = stopped,
+                onImpact = { marble?.hit?.complete(Unit) }, onFinish = { marble?.finished?.complete(Unit) }, onStage = { stage = it })
         }
         // 選ぶ時は下の選択肢が同じ役をする。仕掛けた後は、絵の下に言葉を残して玉と一緒に光らせる
         if (phase != TryPhase.CHOOSE) FlowStrip(
