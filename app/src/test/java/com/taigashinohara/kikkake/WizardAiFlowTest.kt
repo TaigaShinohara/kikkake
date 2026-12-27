@@ -43,6 +43,71 @@ class WizardAiFlowTest {
         rule.onNodeWithText("いつ動かす？").assertIsDisplayed()
     }
 
+    private fun edit(macro: Macro) {
+        seedTestData(ctx, onboardingDone = true, withMacros = false)
+        MacroStore(ctx).save(listOf(macro.copy(enabled = false)))
+        rule.setContent { KikkakeTestTheme { KikkakeApp() } }
+        rule.onNodeWithText("つくったもの", substring = true).performClick()
+        rule.onNodeWithText("編集").performClick()
+    }
+
+    @Test fun weekendSchedule_cannotSaveWeekdayConditionEvenFromLeaveDialog() {
+        edit(Macro(1, "朝", TriggerType.TIME, "07:00", constraintType = ConstraintType.WEEKDAY))
+        listOf("月", "火", "水", "木", "金").forEach { rule.onNodeWithText(it).performScrollTo().performClick() }
+        rule.onNodeWithText("もどる").performClick()
+        rule.onNodeWithText("保存する").assertDoesNotExist()
+        rule.onNodeWithText("修正する").performClick()
+        rule.onNodeWithText("動く曜日がありません", substring = true).assertIsDisplayed()
+        rule.onNodeWithText("条件に合う").assertDoesNotExist()
+        rule.onNodeWithText("保存する").assertIsNotEnabled()
+        rule.onNodeWithText("「平日だけ」を外す").performClick()
+        rule.onNodeWithText("保存する").assertIsEnabled().performClick()
+        val saved = MacroStore(ctx).load().single()
+        assertEquals("07:00@17", saved.triggerParam)
+        assertEquals(ConstraintType.NONE, saved.constraintType)
+    }
+
+    @Test fun nightMode_endCanBeRemovedOrChangedBeforeSaving() {
+        edit(Macro(1, "夜", TriggerType.TIME, "22:00", listOf(ActionItem(ActionType.SILENT, "07:00"))))
+        rule.onNodeWithText("次へ").performClick()
+        rule.onNodeWithText("終了時刻：07:00").performScrollTo().assertIsDisplayed()
+        rule.onNodeWithText("終了時刻なし").performClick()
+        rule.onNodeWithText("終了時刻：07:00").assertDoesNotExist()
+        rule.onNodeWithText("時刻を決める").performClick()
+        rule.onNodeWithText("8時").performScrollTo().performClick()
+        rule.onNodeWithText("次へ").performClick()
+        rule.onNodeWithText("08:00に元の着信モードに戻す", substring = true).performScrollTo().assertIsDisplayed()
+        rule.onNodeWithText("保存する").performClick()
+        assertEquals("08:00", MacroStore(ctx).load().single().actions.single().param)
+    }
+
+    @Test fun meetingTemplate_requiresCalendarConfirmationEvenAfterEdit() {
+        edit(Macro(1, "会議", TriggerType.NOTIFICATION_POSTED, "com.google.android.gm|会議",
+            listOf(ActionItem(ActionType.CALENDAR_ADD, MEETING_DRAFT_TITLE))))
+        rule.onNodeWithText("次へ").performClick()
+        rule.onNodeWithText("日時と保存先を確認", substring = true).performScrollTo().assertIsDisplayed()
+        rule.onNode(hasSetTextAction()).assertDoesNotExist()
+        rule.onNodeWithText("次へ").performClick()
+        rule.onNodeWithText("予定の日時と保存先を確認して登録").performScrollTo().assertIsDisplayed()
+        rule.onNodeWithText("保存する").performClick()
+        assertTrue(MacroStore(ctx).load().single().actions.single().isMeetingDraft)
+    }
+
+    @Test fun homeTemplate_requiresExplicitSelectionEvenAfterRename() {
+        edit(Macro(1, "帰宅モード", TriggerType.WIFI_CONNECTED))
+        repeat(2) { rule.onNodeWithText("次へ").performClick() }
+        rule.onNode(hasSetTextAction()).performScrollTo().performTextReplacement("帰ってきたら")
+        rule.onNodeWithText("保存する").assertIsNotEnabled()
+        rule.onNodeWithText("「① きっかけ」を修正").performScrollTo().performClick()
+        rule.onNodeWithText("すべて").performScrollTo().performClick()
+        rule.onNodeWithText("自宅以外のWi-Fiにも反応します。").performScrollTo().assertIsDisplayed()
+        repeat(2) { rule.onNodeWithText("次へ").performClick() }
+        rule.onNodeWithText("保存する").assertIsEnabled().performClick()
+        val saved = MacroStore(ctx).load().single()
+        assertEquals("*", saved.triggerParam)
+        assertEquals("帰宅モード", saved.templateName)
+    }
+
     @Test
     fun back_withoutChanges_leavesQuietly() {
         openNewWizard()

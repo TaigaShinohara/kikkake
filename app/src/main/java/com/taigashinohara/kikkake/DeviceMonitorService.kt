@@ -187,6 +187,7 @@ class DeviceMonitorService : Service() {
     }
 
     private fun stopUsagePolling() {
+        if (usageThread != null) SettingUndo(this).finishReading()
         usageHandler?.removeCallbacksAndMessages(null)
         usageHandler = null
         usageThread?.quitSafely()

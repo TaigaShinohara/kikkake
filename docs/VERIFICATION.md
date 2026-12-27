@@ -24,19 +24,17 @@
 - Gradle を直接回す場合は `./build.sh <タスク>`（JDK を選んでから `./gradlew` を呼ぶだけ）。
 - CI（`.github/workflows/ci.yml`）は `./gradlew :app:testDebugUnitTest`（照合なし）。スクショのゴールデン照合は
   フォント差で環境により崩れるため、手元の `./run-tests.sh` で行う。
-- `lintRelease` は 2026-12-10 時点で WizardScreen.kt の MissingPermission 1件で失敗するため、CI には入れていない。
-  権限まわりの修正（別作業）が main に入って `./build.sh :app:lintRelease` が通るようになったら、CI の
-  Unit tests の後に `./gradlew :app:lintRelease` を足す。
+- リリース用の静的検査は `./build.sh :app:lintRelease` を実行する。CI 上では単体テストと別ジョブになっている。
 
-## テスト構成（2026-12-20）
+## テスト構成（2026-12-26）
 
 全件数は実行後に `app/build/test-results/testDebugUnitTest/TEST-*.xml` の tests を合計して確認する。
 ロジック、保存・復旧、権限、バックグラウンド処理、端末 AI、下書き、画面遷移と表示を検証する。
 
-ゴールデン画像は `app/src/test/screenshots/`（29枚）。記録後は全枚を目視確認する。
+ゴールデン画像は `app/src/test/screenshots/`（33枚）。記録後は全枚を目視確認する。
 「からくり坂」では初回・一覧・工作台・ヘルプに加え、部品一覧、ゲート通過、連動、静止、
 小型端末の文字200%、横向き、タブレット、ダーク表示のアイコン・ウィジェットと履歴を含む。
-見本を押しても保存されないこと、100件の一覧から履歴へ移動できることも確認する。
+夜と電池の見本、手動の動作予告、復元中のカードの表示も記録する。見本を押しても保存されないこと、100件の一覧から履歴へ移動できることも確認する。
 
 専用 Android 11 エミュレーターでの確認は次の順で行う。
 

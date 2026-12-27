@@ -5,6 +5,8 @@ import android.app.AlarmManager
 import android.app.Application
 import android.app.Notification
 import android.app.NotificationManager
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.ContentProvider
 import android.content.ContentValues
 import android.content.Context
@@ -30,6 +32,7 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Robolectric
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowContentResolver
@@ -85,10 +88,23 @@ class AutomationRegressionTest {
             val intent = shadowOf(tap).savedIntent
 
             val resumed = checkNotNull(Engine.takeAiTap(app, Intent(intent)))
-            assertEquals(listOf(macro.actions[0], macro.actions[2]), resumed.actions)
+            assertEquals(listOf(macro.actions[0], macro.actions[2]), resumed.macro.actions)
             assertNull(Engine.takeAiTap(app, Intent(intent))) // 通知1件につき1回
             foreground = true
-            assertEquals("ok", Engine.execute(app, resumed, manual = true).status)
+            assertEquals("ok", Engine.executeAiTap(app, resumed).status)
+            // 回答を使う前に待ちがある場合は、その待ちが済む前にタップ実行できない。
+            foreground = false
+            val manager = app.getSystemService(NotificationManager::class.java)
+            manager.cancelAll()
+            val waiting = macro.copy(id = 8, actions = listOf(macro.actions[0], ActionItem(ActionType.WAIT, "20分"), macro.actions[2]))
+            store.save(listOf(waiting))
+            assertEquals("wait", Engine.execute(app, waiting).status)
+            assertTrue(shadowOf(manager).allNotifications.isEmpty())
+            assertEquals("ready", Engine.execute(app, waiting, startIndex = 2).status)
+            val delayed = shadowOf(shadowOf(manager).allNotifications.single().contentIntent).savedIntent
+            val request = checkNotNull(Engine.takeAiTap(app, Intent(delayed)))
+            foreground = true
+            assertEquals("ok", Engine.executeAiTap(app, request).status)
             // 端末AIのクライアントは、作った数だけ閉じている（拒否された回も答えた回も）
             assertTrue(created >= 2)
             assertEquals(created, closed)
@@ -342,6 +358,7 @@ class AutomationRegressionTest {
             WorkManager.initialize(app, Configuration.Builder().build())
         }
         store.save(listOf(Macro(9, "機内", TriggerType.AIRPLANE, "on", listOf(ActionItem(ActionType.NOTIFICATION)), enabled = true)))
+        StateStore(app).deviceMonitoringEnabled = true
         Settings.Global.putInt(app.contentResolver, Settings.Global.AIRPLANE_MODE_ON, 0)
         val seeded = workCount()
         Engine.checkStateEdges(app)
@@ -354,17 +371,78 @@ class AutomationRegressionTest {
     }
 
     @Test
-    fun backgroundClipboardFailsAndPutsTheTextOnANotification() = runBlocking {
+    fun backgroundClipboardOnlyCopiesAfterTheTapAndHidesTheText() = runBlocking {
         val macro = Macro(31, "コピー", TriggerType.TIME, "07:00", listOf(ActionItem(ActionType.CLIPBOARD_COPY, "ありがとう")), enabled = true)
         store.save(listOf(macro))
+        val clipboard = app.getSystemService(ClipboardManager::class.java)
+        clipboard.setPrimaryClip(ClipData.newPlainText("before", "前の内容"))
         val result = Engine.execute(app, macro)
-        assertEquals("fail", result.status)
-        assertTrue(result.message, result.message.contains("通知に文を出しました"))
-        val text = shadowOf(app.getSystemService(NotificationManager::class.java)).allNotifications
-            .mapNotNull { it.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString() }
-        assertTrue(text.any { it.contains("ありがとう") })
+        assertEquals("ready", result.status)
+        assertTrue(result.message, result.message.contains("タップしてコピー"))
+        assertEquals("前の内容", clipboard.primaryClip?.getItemAt(0)?.text?.toString())
+        val notification = shadowOf(app.getSystemService(NotificationManager::class.java)).allNotifications.single()
+        val text = notification.extras.getCharSequence(Notification.EXTRA_TEXT).toString()
+        assertTrue(text.contains("タップしてコピー"))
+        assertFalse(text.contains("ありがとう"))
+        val tap = shadowOf(notification.contentIntent).savedIntent
+        assertEquals(CopyFromNotificationActivity::class.java.name, tap.component?.className)
+        val activity = Robolectric.buildActivity(CopyFromNotificationActivity::class.java, Intent(tap)).create().start().resume().get()
+        activity.onWindowFocusChanged(true)
+        assertEquals("ありがとう", clipboard.primaryClip?.getItemAt(0)?.text?.toString())
+        assertEquals("ok", StateStore(app).recentRuns().first().status)
+        assertNull(CopyRequest.take(app, tap))
         val manual = Engine.execute(app, macro, manual = true)
         assertEquals("ok", manual.status)
+    }
+
+    @Test
+    fun stoppingMonitoringClearsAllThreeBaselinesAndDoesNotReplayTheGap() {
+        if (!WorkManager.isInitialized()) WorkManager.initialize(app, Configuration.Builder().build())
+        val state = StateStore(app)
+        val airplane = Macro(20, "機内", TriggerType.AIRPLANE, "off")
+        store.save(listOf(airplane))
+        state.deviceMonitoringEnabled = true
+        val oldGeneration = Engine.stateGeneration(app)
+        state.stateAirplane = 1
+        state.stateDnd = 0
+        state.statePowerSave = 0
+        val count = workCount()
+        state.deviceMonitoringEnabled = false
+        Settings.Global.putInt(app.contentResolver, Settings.Global.AIRPLANE_MODE_ON, 0)
+        Engine.checkStateEdges(app)
+        assertEquals(listOf(-1, -1, -1), listOf(state.stateAirplane, state.stateDnd, state.statePowerSave))
+        assertEquals(count, workCount())
+        state.deviceMonitoringEnabled = true
+        assertFalse(Engine.stateObservationActive(app, oldGeneration))
+        Engine.checkStateEdges(app)
+        assertEquals(0, state.stateAirplane)
+        assertEquals(count, workCount())
+        Settings.Global.putInt(app.contentResolver, Settings.Global.AIRPLANE_MODE_ON, 1)
+        Engine.checkStateEdges(app)
+        Settings.Global.putInt(app.contentResolver, Settings.Global.AIRPLANE_MODE_ON, 0)
+        Engine.checkStateEdges(app)
+        Engine.checkStateEdges(app)
+        assertEquals(count + 1, workCount())
+    }
+
+    @Test
+    fun stoppingMonitoringInvalidatesQueuedActionsAndWaitAlarmsButAllowsManualUse() = runBlocking {
+        val macro = Macro(41, "電池", TriggerType.BATTERY_LOW, "20%",
+            listOf(ActionItem(ActionType.WAIT, "20分"), ActionItem(ActionType.NOTIFICATION)))
+        store.save(listOf(macro))
+        val state = StateStore(app)
+        state.deviceMonitoringEnabled = true
+        val generation = Engine.stateGeneration(app)
+        assertEquals("wait", Engine.execute(app, macro).status)
+        val alarm = shadowOf(app.getSystemService(AlarmManager::class.java)).scheduledAlarms.single()
+        val intent = shadowOf(alarm.operation).savedIntent
+        state.deviceMonitoringEnabled = false
+        assertEquals("skip", Engine.execute(app, macro).status)
+        state.deviceMonitoringEnabled = true
+        assertEquals("skip", Engine.execute(app, macro, generation = generation).status)
+        AlarmReceiver.handle(app, intent)
+        assertNull(shadowOf(app).nextStartedService)
+        assertEquals("ok", Engine.executeTest(app, macro).status)
     }
 
     @Test
@@ -374,5 +452,22 @@ class AutomationRegressionTest {
         DeviceMonitorService.refresh(app)
         val started = shadowOf(app).nextStartedService
         assertEquals(DeviceMonitorService::class.java.name, started?.component?.className)
+    }
+
+    @Test
+    fun batteryCrossingIsQueuedOnceAndHistorySeparatesManualAndAutomatic() = runBlocking {
+        if (!WorkManager.isInitialized()) WorkManager.initialize(app, Configuration.Builder().build())
+        val macro = Macro(32, "電池の確認", TriggerType.BATTERY_LOW, "20%", listOf(ActionItem(ActionType.MEMO_SAVE, "20%")))
+        store.save(listOf(macro))
+        val state = StateStore(app)
+        assertEquals("ok", Engine.executeTest(app, macro).status)
+        assertFalse(state.deviceMonitoringEnabled)
+        state.deviceMonitoringEnabled = true
+        val baseline = workCount()
+        Engine.checkBattery(app, 21, 20)
+        Engine.checkBattery(app, 20, 19)
+        assertEquals(baseline + 1, workCount())
+        assertEquals("ok", Engine.execute(app, macro).status)
+        assertEquals(listOf(false, true), state.runsFor(macro.id).map { it.manual })
     }
 }

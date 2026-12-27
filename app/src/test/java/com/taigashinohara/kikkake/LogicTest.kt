@@ -27,11 +27,72 @@ class LogicTest {
     }
 
     @Test fun autoName_single() {
-        assertEquals("時刻でマナーモード", Logic.autoName(TriggerType.TIME, listOf(ActionItem(ActionType.SILENT))))
+        assertEquals("毎日 22:00 → マナーモード", Logic.autoName(Macro(1, "", TriggerType.TIME, "22:00", listOf(ActionItem(ActionType.SILENT)))))
     }
     @Test fun autoName_multi() {
-        val n = Logic.autoName(TriggerType.TIME, listOf(ActionItem(ActionType.SILENT), ActionItem(ActionType.BRIGHTNESS_DOWN)))
+        val n = Logic.autoName(Macro(1, "", TriggerType.TIME, "22:00", listOf(ActionItem(ActionType.SILENT), ActionItem(ActionType.BRIGHTNESS_DOWN))))
         assertTrue(n.contains("など2件"))
+    }
+    @Test fun scheduleConditions_requireAnOverlapAndRespectNightBoundaries() {
+        val m = Macro(1, "朝", TriggerType.TIME, "07:00@17", constraintType = ConstraintType.WEEKDAY)
+        assertEquals(3, m.configurationIssue()?.step)
+        assertTrue(m.configurationError().orEmpty().contains("曜日"))
+        assertNull(m.copy(triggerParam = "07:00@12").configurationError())
+        assertNull(m.copy(constraintType = ConstraintType.NONE).configurationError())
+        assertEquals(1, m.copy(triggerParam = "07:00@").configurationIssue()?.step)
+        val night = m.copy(constraintType = ConstraintType.NIGHT)
+        assertNull(night.copy(triggerParam = "05:59").configurationError())
+        assertNull(night.copy(triggerParam = "21:00@1").configurationError())
+        assertEquals(3, night.copy(triggerParam = "06:00").configurationIssue()?.step)
+        assertEquals(3, night.copy(triggerParam = "20:59").configurationIssue()?.step)
+    }
+
+    @Test fun batteryAndUnplugConditions_mustBePossibleAtTheTrigger() {
+        val m = Macro(1, "電池", TriggerType.BATTERY_LOW, "20%", constraintType = ConstraintType.BATTERY_ABOVE)
+        assertTrue(m.configurationError().orEmpty().contains("50%"))
+        assertEquals(3, m.copy(constraintParam = "80").configurationIssue()?.step)
+        assertNull(m.copy(triggerParam = "50%", constraintParam = "50").configurationError())
+        assertNull(m.copy(trigger = TriggerType.BATTERY_RISES, triggerParam = "80%").configurationError())
+        val unplug = Macro(1, "外したら", TriggerType.CHARGING_DONE, constraintType = ConstraintType.CHARGING)
+        assertEquals(3, unplug.configurationIssue()?.step)
+        assertNull(unplug.copy(trigger = TriggerType.CHARGING_START).configurationError())
+    }
+
+    @Test fun namedTemplates_requireATargetOrExplicitAll() {
+        listOf(TriggerType.WIFI_CONNECTED to "帰宅モード", TriggerType.BLUETOOTH to "車の地図").forEach { (type, name) ->
+            val original = Macro(1, name, type)
+            val renamed = original.copy(name = "別の名前", templateName = name)
+            assertEquals(1, original.configurationIssue()?.step)
+            assertEquals(1, renamed.configurationIssue()?.step)
+            assertNull(renamed.copy(triggerParam = "*").configurationError())
+            assertNull(renamed.copy(triggerParam = "device").configurationError())
+            assertNull(original.copy(name = "自分で作成").configurationError())
+            assertTrue(Logic.tileSummary(renamed.copy(triggerParam = "*")).contains("すべて"))
+        }
+        assertFalse(Logic.needsWifiName(Macro(1, "帰宅モード", TriggerType.WIFI_CONNECTED, "*")))
+        assertTrue(Logic.wifiNameMatches("*", null))
+    }
+
+    @Test fun actionDetails_showWhatChangesAndRejectInvalidRestoreTime() {
+        fun night(end: String) = Macro(1, "", TriggerType.TIME, "22:00", listOf(ActionItem(ActionType.SILENT, end)))
+        assertNull(night("").configurationError())
+        assertNull(night("07:05").configurationError())
+        assertEquals(2, night("25:00").configurationIssue()?.step)
+        assertTrue(Logic.tileSummary(night("07:05")).contains("07:05"))
+        assertEquals("ライトを点灯", Logic.shortAction(ActionItem(ActionType.FLASHLIGHT, "on")))
+        assertEquals("予定を確認", Logic.shortAction(ActionItem(ActionType.CALENDAR_ADD, MEETING_DRAFT_TITLE)))
+    }
+
+    @Test fun tileAndName_distinguishSchedulesAndAppsWithoutMessageContent() {
+        val first = Macro(1, "", TriggerType.TIME, "07:00@23456", listOf(ActionItem(ActionType.NOTIFICATION, "秘密")))
+        val second = first.copy(triggerParam = "07:00@17")
+        assertEquals("平日 07:00 → 通知", Logic.tileSummary(first))
+        assertEquals("土日 07:00 → 通知", Logic.tileSummary(second))
+        assertTrue(Logic.autoName(first) != Logic.autoName(second))
+        val apps = listOf(AppEntry("連絡帳", "com.example.contacts"))
+        val message = first.copy(trigger = TriggerType.NOTIFICATION_POSTED, triggerParam = "com.example.contacts|人名")
+        assertEquals("連絡帳の通知", Logic.tileSummaryParts(message, apps).first)
+        assertEquals("連絡帳の通知 → 通知を出す", Logic.autoName(message, apps))
     }
     @Test fun templates_areWellFormed() {
         // テンプレ全件の健全性（v2.9.0で51件）：名前の重複なし、動作が空でない、ひとことがある
@@ -91,13 +152,13 @@ class LogicTest {
         assertTrue(missingPermKeys(listOf(m), noNotif) == setOf("notif"))
     }
     @Test fun tileSummary_isShort() {
-        // タイル要約は「きっかけ → 最初の動作 ほかN件」だけ。動作の文面（薬を飲む等）は出さない
+        // タイル要約は動作の種類を示し、文面（薬を飲む等）は出さない
         val m = Macro(1, "test", TriggerType.CHARGING_START, "", listOf(ActionItem(ActionType.NOTIFICATION, "薬を飲む"), ActionItem(ActionType.VIBRATE), ActionItem(ActionType.FLASHLIGHT)), ConstraintType.NONE)
         val s = Logic.tileSummary(m)
-        assertTrue(s.contains("充電開始")); assertTrue(s.contains("通知、ほか2つ"))
+        assertTrue(s.contains("充電開始")); assertTrue(s.contains("通知・振動・ライト切替"))
         assertFalse(s.contains("薬を飲む"))
         val waited = Logic.tileSummary(Macro(3, "休", TriggerType.APP_LAUNCH, "x", listOf(ActionItem(ActionType.WAIT, "5分"), ActionItem(ActionType.VIBRATE), ActionItem(ActionType.SPEAK, "休んで"))))
-        assertTrue(waited.contains("5分後に振動、ほか1つ"))
+        assertTrue(waited.contains("5分後に振動・声"))
         assertFalse(waited.contains("休んで"))
     }
     @Test fun summary_includesMessageParam() {
@@ -128,7 +189,7 @@ class LogicTest {
         assertEquals(emptySet<Int>(), Logic.timeDaysOf("22:00@"))
         assertEquals("曜日を1つ以上選んでください。", configurationError(TriggerType.TIME, "22:00@", listOf(ActionItem(ActionType.NOTIFICATION))))
         assertEquals("平日", Logic.daysLabel(setOf(2, 3, 4, 5, 6)))
-        assertEquals("週末", Logic.daysLabel(setOf(1, 7)))
+        assertEquals("土日", Logic.daysLabel(setOf(1, 7)))
     }
 
     @Test fun expandVarsReplaces() {
@@ -251,7 +312,7 @@ class LogicTest {
         assertEquals(ActionType.NOTIFICATION.part, helpActionExamples()[0].first)
         assertEquals(ActionType.SPEAK.part, helpActionExamples()[1].first)
         val batteryTile = Logic.tileSummary(Macro(2, "満充電", TriggerType.BATTERY_RISES, "100%", listOf(ActionItem(ActionType.RING, "ほめ言葉"))))
-        assertFalse(batteryTile.contains("100%"))
+        assertTrue(batteryTile.contains("100%"))
         assertFalse(batteryTile.contains("ほめ言葉"))
     }
 

@@ -123,16 +123,17 @@ fun AppPickerScreen(title: String, selected: String, onSelect: (String) -> Unit,
 }
 
 // ウィザードを抜ける前の確認。保存していない変更がある時だけ出す。
-// saveBlockedReason があると保存はできないので、理由を見せて「破棄／続ける」だけにする
+// 保存できない理由があれば「修正する」から該当する手順に戻す。
 @Composable
-fun WizardLeaveDialog(saveBlockedReason: String?, onSave: () -> Unit, onDiscard: () -> Unit, onContinue: () -> Unit) {
+fun WizardLeaveDialog(saveBlockedReason: String?, onSave: () -> Unit, onDiscard: () -> Unit, onContinue: () -> Unit, nameWarning: String? = null) {
     AlertDialog(
         onDismissRequest = onContinue,
         title = { Text("入力した内容をどうしますか？") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("保存しないで戻ると、いまの入力は消えます。")
                 if (saveBlockedReason != null) Text("このままでは保存できません：$saveBlockedReason", color = Palette.Amber, fontSize = 13.sp)
+                else if (nameWarning != null) Text(nameWarning, color = Palette.Amber, fontSize = 13.sp)
             }
         },
         confirmButton = {
@@ -141,7 +142,7 @@ fun WizardLeaveDialog(saveBlockedReason: String?, onSave: () -> Unit, onDiscard:
                 if (saveBlockedReason == null) TextButton(onClick = onSave) { Text("保存する") }
             }
         },
-        dismissButton = { TextButton(onClick = onContinue) { Text("続ける") } }
+        dismissButton = { TextButton(onClick = onContinue) { Text(if (saveBlockedReason != null) "修正する" else "続ける") } }
     )
 }
 
@@ -155,10 +156,13 @@ fun WizardScreen(
     onDelete: (() -> Unit)? = null,
     onMessage: (String) -> Unit = {},
     draftEntry: @Composable () -> Unit = {},
-    draftNote: String? = null
+    draftNote: String? = null,
+    apps: List<AppEntry> = rememberApps().orEmpty(),
+    draft: Macro = Macro(0L, name, TriggerType.valueOf(triggerName), param, actions, ConstraintType.valueOf(constraintName), constraintParam),
+    nameWarning: String? = null,
+    onFixStep: (Int) -> Unit = {}
 ) {
     val context = LocalContext.current
-    val apps = rememberApps() ?: emptyList()
     // 機器一覧は、許可して戻ってきたとき（画面の再開・許可の窓の結果）にも読み直す
     var btTick by remember { mutableIntStateOf(0) }
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -177,7 +181,10 @@ fun WizardScreen(
     val scroll = key(step) { rememberScrollState() }
     val scope = rememberCoroutineScope()
     val t = TriggerType.valueOf(triggerName)
-    val saveBlocked = configurationError(t, param, actions) != null
+    val issue = draft.configurationIssue()
+    LaunchedEffect(step, issue) {
+        if (step == 3 && issue != null) scroll.animateScrollTo(0)
+    }
     // edge-to-edge なので、キーボードの分は自分で空ける（入力欄と下の「次へ／保存する」を隠さない）
     Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().imePadding().padding(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -196,9 +203,23 @@ fun WizardScreen(
         }.verticalScroll(scroll), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             val condition = ConstraintType.valueOf(constraintName)
             var example by remember(step, condition, constraintParam) { mutableStateOf(0L) }
+            if (step == 3 && issue != null) {
+                Column(Modifier.fillMaxWidth().panel(16, Palette.BrickBg).padding(12.dp)) {
+                    Text(issue.reason, color = Palette.Brick, fontWeight = FontWeight.Bold)
+                    if (issue.step == 3) {
+                        TextButton(onClick = { onConstraint(ConstraintType.NONE.name) }) {
+                            Text("「${condition.label}」を外す", color = Palette.Brick)
+                        }
+                    } else {
+                        TextButton(onClick = { onFixStep(issue.step) }) {
+                            Text("「${issue.destination}」を修正", color = Palette.Brick)
+                        }
+                    }
+                }
+            }
             Karakuri(t, param, actions, condition, height = 108, preview = true,
                 run = example, blocked = example < 0)
-            if (step == 3 && condition != ConstraintType.NONE) {
+            if (step == 3 && issue == null && condition != ConstraintType.NONE) {
                 Column {
                     Text("動きの見本（端末は操作しません）", color = Palette.InkSoft, fontSize = 13.sp)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -218,7 +239,7 @@ fun WizardScreen(
                         Text(g, fontWeight = FontWeight.Bold, fontSize = 14.sp, color = Palette.InkSoft)
                         TriggerType.values().filter { it.group == g }.forEach { t ->
                             val selected = triggerName == t.name
-                            Row(Modifier.fillMaxWidth().pressable(selected = selected) { onTrigger(t.name) }
+                            Row(Modifier.fillMaxWidth().pressable(selected = selected) { if (!selected) onTrigger(t.name) }
                                 .panel(16, if (selected) Palette.AmberBg else Palette.CardWhite)
                                 .then(if (selected) Modifier.border(2.dp, Palette.Pine, RoundedCornerShape(16.dp)) else Modifier)
                                 .padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -232,7 +253,14 @@ fun WizardScreen(
                                 Box(Modifier.size(20.dp).border(if (selected) 6.dp else 1.dp, Palette.Pine, RoundedCornerShape(10.dp)))
                             }
                             if (selected) {
-                                TriggerDetailEditor(t, param, apps, bondedDevices, onParam, onOpenPicker, onMessage, btGranted = btGranted, onRequestBt = askBt)
+                                TriggerDetailEditor(t, param, apps, bondedDevices, onParam, onOpenPicker, onMessage,
+                                    btGranted = btGranted, onRequestBt = askBt, needsTargetChoice = draft.needsTargetChoice)
+                                if (issue?.step == 3) {
+                                    Text(issue.reason, color = Palette.Brick, fontSize = 14.sp)
+                                    TextButton(onClick = { onConstraint(ConstraintType.NONE.name) }) {
+                                        Text("「${condition.label}」を外す", color = Palette.Brick)
+                                    }
+                                }
                             }
                         }
                     }
@@ -244,10 +272,11 @@ fun WizardScreen(
                             Column(Modifier.fillMaxWidth().panel(20, Palette.AmberBg).padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     PartIcon(item.type.part, Palette.Amber, 19)
-                                    Text(item.type.label, color = Palette.Amber, fontWeight = FontWeight.Bold)
+                                    Text(if (item.isMeetingDraft) "予定を確認して登録" else item.type.label, color = Palette.Amber, fontWeight = FontWeight.Bold)
                                 }
-                                if (item.type.detail.isNotEmpty()) Text(item.type.detail, color = Palette.InkSoft, fontSize = 14.sp)
-                                ActionDetailEditor(item, apps, onParam = { value ->
+                                if (item.type.detail.isNotEmpty() && !item.isMeetingDraft && item.type != ActionType.SCREEN_KEEP)
+                                    Text(item.type.detail, color = Palette.InkSoft, fontSize = 14.sp)
+                                ActionDetailEditor(item, apps, t, onParam = { value ->
                                     onActions(actions.mapIndexed { i, action -> if (i == index) action.copy(param = value) else action })
                                 }, onOpenPicker = { onOpenPicker("action:$index") })
                                 FlowRow {
@@ -298,6 +327,8 @@ fun WizardScreen(
                     }
                     Text("名前と条件", fontWeight = FontWeight.Bold, fontSize = 18.sp, color = Palette.Brick)
                     OutlinedTextField(value = name, onValueChange = onName, label = { Text("名前（空なら自動でつきます）") }, modifier = Modifier.fillMaxWidth(), singleLine = true, shape = RoundedCornerShape(24.dp), colors = OutlinedTextFieldDefaults.colors(focusedContainerColor = Palette.InputFace, unfocusedContainerColor = Palette.InputFace, focusedBorderColor = Palette.Pine, unfocusedBorderColor = Palette.Line, focusedLabelColor = Palette.InkSoft, unfocusedLabelColor = Palette.InkSoft, focusedTextColor = Palette.Ink, unfocusedTextColor = Palette.Ink))
+                    if (nameWarning != null) Text(nameWarning, color = Palette.Amber, fontSize = 14.sp, lineHeight = 21.sp)
+                    if (name.isBlank() && draft.name.isNotBlank()) Text("自動で付く名前：${draft.name}", color = Palette.InkSoft, fontSize = 14.sp)
                     Text("条件（任意）", color = Palette.Ink, fontWeight = FontWeight.Bold)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         ConstraintType.values().forEach { c ->
@@ -322,16 +353,34 @@ fun WizardScreen(
                                 // プレビューには生のパラメータ文字列（sunset@35.6,… や曜日コード）を出さず、読める形に整形する（v2.13.0）
                                 val trigLabel = when (t) {
                                     TriggerType.SUN_EVENT -> if (param.startsWith("sunrise")) "日の出" else "日の入り"
-                                    TriggerType.TIME -> { val days = Logic.timeDaysOf(param); val dayStr = if (days != null && days.size < 7) "・" + days.sorted().joinToString("") { d -> listOf("", "日", "月", "火", "水", "木", "金", "土")[d] } else ""; "${t.label}（${param.substringBefore("@")}$dayStr）" }
+                                    TriggerType.TIME -> Logic.tileSummaryParts(draft).first
                                     TriggerType.LOCATION -> t.label + (param.split("@").getOrNull(2)?.takeIf { it.isNotBlank() }?.let { "（$it）" } ?: "")
-                                    TriggerType.APP_LAUNCH, TriggerType.APP_CLOSED -> t.label + (apps.firstOrNull { it.pkg == param }?.label?.let { "（$it）" } ?: "")
-                                    TriggerType.NOTIFICATION_POSTED -> { val inner = listOf(apps.firstOrNull { it.pkg == param.substringBefore("|") }?.label ?: "", param.substringAfter("|", "")).filter { it.isNotBlank() }.joinToString("・"); t.label + if (inner.isNotBlank()) "（$inner）" else "" }
+                                    TriggerType.WIFI_CONNECTED, TriggerType.BLUETOOTH -> when {
+                                        param.isBlank() && draft.needsTargetChoice -> "${t.label}（未指定）"
+                                        param.isBlank() || param == "*" -> "${t.label}（すべて）"
+                                        t == TriggerType.WIFI_CONNECTED -> "Wi-Fi（$param）"
+                                        else -> "Bluetooth（${bondedDevices.firstOrNull { it.second == param }?.first ?: "指定機器"}）"
+                                    }
+                                    TriggerType.APP_LAUNCH, TriggerType.APP_CLOSED -> Logic.tileSummaryParts(draft, apps).first
+                                    TriggerType.NOTIFICATION_POSTED -> Logic.tileSummaryParts(draft, apps).first +
+                                        param.substringAfter("|", "").let { if (it.isBlank()) "" else "に「$it」" }
                                     else -> t.label + if (param.isNotBlank()) "（$param）" else ""
                                 }
                                 FeedChip(trigLabel, Palette.PineBg, Palette.Pine, t.part)
                                 Text("→", color = Palette.InkSoft)
                                 actions.forEach { item ->
-                                    val actLabel = if (item.type == ActionType.LAUNCH_APP && item.param.isNotBlank()) "${item.type.label}（${apps.firstOrNull { it.pkg == item.param }?.label ?: item.param.substringAfterLast('.')}）" else item.type.label
+                                    val actLabel = when {
+                                        item.type == ActionType.LAUNCH_APP && item.param.isNotBlank() ->
+                                            "${item.type.label}（${Logic.appLabel(item.param, apps)}）"
+                                        item.type == ActionType.SILENT && item.param.isBlank() -> "マナーモード（終了時刻なし）"
+                                        item.type == ActionType.SILENT -> "マナーモード（${item.param}に元の着信モードに戻す）"
+                                        item.type == ActionType.FLASHLIGHT -> Logic.shortAction(item)
+                                        item.type == ActionType.SCREEN_KEEP && item.param == "reading" && t == TriggerType.APP_LAUNCH ->
+                                            "消灯時間を延長し、アプリを離れたら戻す"
+                                        item.type == ActionType.SCREEN_KEEP -> Logic.shortAction(item)
+                                        item.isMeetingDraft -> "予定の日時と保存先を確認して登録"
+                                        else -> item.type.label
+                                    }
                                     FeedChip(actLabel, Palette.AmberBg, Palette.Amber, item.type.part)
                                 }
                                 if (ConstraintType.valueOf(constraintName) != ConstraintType.NONE) {
@@ -340,7 +389,6 @@ fun WizardScreen(
                             }
                         }
                     }
-                    configurationError(t, param, actions)?.let { Text(it, color = Palette.Amber, fontSize = 15.sp, fontWeight = FontWeight.Bold) }
                     if (isEditing && onDelete != null) {
                         // 削除はタイルから外し、編集の中に畳んだ（危険な操作を主操作と並べない。v2.13.0）
                         Text("この自動化を削除する", color = Palette.InkSoft, fontWeight = FontWeight.Bold, fontSize = 14.sp, modifier = Modifier.clickable { onDelete() }.tapTarget())
@@ -351,7 +399,7 @@ fun WizardScreen(
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
             OutlinedButton(onClick = onBack, shape = RoundedCornerShape(15.dp), modifier = Modifier.weight(1f)) { Text("もどる", fontSize = 15.sp, color = Palette.Pine) }
             if (step < 3) PrimaryButton("次へ", modifier = Modifier.weight(1f)) { onNext() }
-            else PrimaryButton("保存する", modifier = Modifier.weight(1f), enabled = !saveBlocked) { onSave() }
+            else PrimaryButton("保存する", modifier = Modifier.weight(1f), enabled = issue == null) { onSave() }
         }
     }
 }
@@ -367,7 +415,8 @@ private fun TriggerDetailEditor(
     onOpenPicker: (String) -> Unit,
     onMessage: (String) -> Unit,
     btGranted: Boolean = true,
-    onRequestBt: () -> Unit = {}
+    onRequestBt: () -> Unit = {},
+    needsTargetChoice: Boolean = false
 ) {
     val context = LocalContext.current
     Column(Modifier.fillMaxWidth().padding(start = 8.dp, end = 4.dp, bottom = 4.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -382,21 +431,9 @@ private fun TriggerDetailEditor(
                         d.isEmpty() -> "@"
                         else -> "@" + d.sorted().joinToString("")
                     }
-                    onParam("%02d:%02d".format(h, m) + suffix)
+                    onParam("%02d:%02d".format(Locale.ROOT, h, m) + suffix)
                 }
-                val hourState = rememberLazyListState(initialFirstVisibleItemIndex = (curH - 1).coerceAtLeast(0))
-                val minState = rememberLazyListState(initialFirstVisibleItemIndex = ((curM / 5) - 1).coerceAtLeast(0))
-                Text("時刻：${"%02d:%02d".format(curH, curM)}", color = Palette.Ink, fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                LazyRow(state = hourState, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items((0..23).toList()) { h ->
-                        Chip("${h}時", curH == h, Palette.Pine, onClick = { setTime(h, curM) }, horizontal = 12.dp, fontSize = 13.sp)
-                    }
-                }
-                LazyRow(state = minState, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items((0..55 step 5).toList()) { m ->
-                        Chip("${m}分", curM == m, Palette.Pine, onClick = { setTime(curH, m) }, horizontal = 12.dp, fontSize = 13.sp)
-                    }
-                }
+                TimeChips("時刻", curH, curM, Palette.Pine, ::setTime)
                 Text(if (Logic.timeDaysOf(param)?.isEmpty() == true) "曜日を1つ以上選んでください。このままだと保存できません" else "曜日（全部オンなら毎日）", color = Palette.Ink, fontWeight = FontWeight.Bold, fontSize = 15.sp)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     listOf(1 to "日", 2 to "月", 3 to "火", 4 to "水", 5 to "木", 6 to "金", 7 to "土").forEach { (d, label) ->
@@ -451,33 +488,42 @@ private fun TriggerDetailEditor(
                         Chip(v, param == v, Palette.Pine, onClick = { onParam(v) })
                     }
                 }
+                if (param == "100%") Text("99%で止まる端末でも知らせるため、99%から満充電として扱います。", color = Palette.InkSoft, fontSize = 13.sp)
                 Text("画面を閉じても動かすには、見守る設定が要ります", color = Palette.InkSoft, fontSize = 13.sp)
             }
             TriggerType.WIFI_CONNECTED -> {
-                OutlinedTextField(value = param, onValueChange = onParam, label = { Text("家のWi-Fi名（空なら、どのWi-Fiでも）") }, modifier = Modifier.fillMaxWidth(), singleLine = true, shape = RoundedCornerShape(24.dp), colors = OutlinedTextFieldDefaults.colors(focusedContainerColor = Palette.InputFace, unfocusedContainerColor = Palette.InputFace, focusedBorderColor = Palette.Pine, unfocusedBorderColor = Palette.Line, focusedLabelColor = Palette.InkSoft, unfocusedLabelColor = Palette.InkSoft, focusedTextColor = Palette.Ink, unfocusedTextColor = Palette.Ink))
+                OutlinedTextField(value = if (param == "*") "" else param, onValueChange = onParam,
+                    label = { Text(if (needsTargetChoice) "家のWi-Fi名" else "Wi-Fi名（空ならすべて）") }, modifier = Modifier.fillMaxWidth(), singleLine = true, shape = RoundedCornerShape(24.dp), colors = OutlinedTextFieldDefaults.colors(focusedContainerColor = Palette.InputFace, unfocusedContainerColor = Palette.InputFace, focusedBorderColor = Palette.Pine, unfocusedBorderColor = Palette.Line, focusedLabelColor = Palette.InkSoft, unfocusedLabelColor = Palette.InkSoft, focusedTextColor = Palette.Ink, unfocusedTextColor = Palette.Ink))
+                if (needsTargetChoice) {
+                    Chip("すべて", param == "*", Palette.Pine, onClick = { onParam(if (param == "*") "" else "*") })
+                    if (param.isBlank()) Text("家のWi-Fi名を入力するか、「すべて」を選んでください。", color = Palette.Brick, fontSize = 14.sp)
+                    if (param == "*") Text("自宅以外のWi-Fiにも反応します。", color = Palette.Ink, fontSize = 14.sp)
+                }
                 // 今つながっている Wi-Fi 名を候補に出す（読めるときだけ）。家で設定するなら打たずに済む
                 val currentWifi = remember { Engine.currentWifiName(context) }
                 if (currentWifi != null) {
                     if (!param.trim().equals(currentWifi, ignoreCase = true)) Chip("今のWi-Fi：$currentWifi", false, Palette.Pine, onClick = { onParam(currentWifi) })
-                } else if (!Engine.hasLocationPermission(context)) {
-                    Text("名前で見分けるには「正確な位置情報」の許可が要ります。保存後の案内で許可できます（空のままなら今でも動きます）", color = Palette.InkSoft, fontSize = 13.sp)
+                } else if (param != "*" && !Engine.hasLocationPermission(context)) {
+                    Text("名前で見分けるには正確な位置情報の許可が必要です。オンにしたあと案内します。", color = Palette.InkSoft, fontSize = 13.sp)
                 }
                 Text("Wi-Fiそのものにつながったときに動きます。ネットの本線がモバイルのままでも見ます。", color = Palette.InkSoft, fontSize = 13.sp)
                 Text("画面を閉じても動かすには、見守る設定が要ります", color = Palette.InkSoft, fontSize = 13.sp)
             }
             TriggerType.BLUETOOTH -> {
-                Text("つながったら動かす機器（選ばなければ全部）", color = Palette.Ink, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                Text(if (needsTargetChoice) "車の機器を選択" else "つながったら動かす機器（選ばなければ全部）", color = Palette.Ink, fontWeight = FontWeight.Bold, fontSize = 15.sp)
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Chip("すべて", param.isBlank(), Palette.Pine, onClick = { onParam("") })
+                    Chip("すべて", param == "*" || (!needsTargetChoice && param.isBlank()), Palette.Pine, onClick = { onParam("*") })
                     bondedDevices.forEach { (devName, addr) ->
                         Chip(devName, param == addr, Palette.Pine, onClick = { onParam(addr) })
                     }
                 }
+                if (needsTargetChoice && param.isBlank()) Text("車の機器か「すべて」を選んでください。", color = Palette.Brick, fontSize = 14.sp)
+                if (needsTargetChoice && param == "*") Text("イヤホンなど、車以外の機器にも反応します。", color = Palette.Ink, fontSize = 14.sp)
                 if (bondedDevices.isEmpty()) {
                     if (btGranted) {
-                        Text("ペアリング済みの機器がありません（「すべて」なら今でも動きます）", color = Palette.InkSoft, fontSize = 13.sp)
+                        Text("ペアリング済みの機器がありません。", color = Palette.InkSoft, fontSize = 13.sp)
                     } else {
-                        Text("機器の名前を出すには「近くのデバイス」の許可が要ります（「すべて」なら今でも動きます）", color = Palette.InkSoft, fontSize = 13.sp)
+                        Text("機器を選び、接続を検出するには「近くのデバイス」の許可が要ります。", color = Palette.InkSoft, fontSize = 13.sp)
                         TapTarget(onClick = onRequestBt, pressStyle = true) {
                             Box(Modifier.clip(RoundedCornerShape(15.dp)).background(Palette.PineBg).padding(horizontal = 16.dp, vertical = 9.dp)) {
                                 Text("許可して機器を出す", color = Palette.Pine, fontWeight = FontWeight.Bold, fontSize = 14.sp)
@@ -487,7 +533,7 @@ private fun TriggerDetailEditor(
                 }
             }
             TriggerType.APP_LAUNCH, TriggerType.APP_CLOSED -> {
-                val selLabel = apps.firstOrNull { it.pkg == param }?.label
+                val selLabel = param.takeIf { it.isNotBlank() }?.let { Logic.appLabel(it, apps) }
                 Box(Modifier.fillMaxWidth().pressable { onOpenPicker("trigger") }.panel(20, Palette.CardWhite).padding(16.dp)) {
                     Text(if (selLabel != null) "対象のアプリ：$selLabel（タップで変更）" else "アプリを選ぶ（必須）", fontWeight = FontWeight.Bold, color = Palette.Pine, fontSize = 15.sp)
                 }
@@ -495,7 +541,7 @@ private fun TriggerDetailEditor(
             }
             TriggerType.NOTIFICATION_POSTED -> {
                 val npkg = param.substringBefore("|")
-                val selLabel = apps.firstOrNull { it.pkg == npkg }?.label
+                val selLabel = npkg.takeIf { it.isNotBlank() }?.let { Logic.appLabel(it, apps) }
                 Box(Modifier.fillMaxWidth().pressable { onOpenPicker("trigger") }.panel(20, Palette.CardWhite).padding(16.dp)) {
                     Text(if (selLabel != null) "対象のアプリ：$selLabel（タップで変更）" else "アプリを選ぶ（必須）", fontWeight = FontWeight.Bold, color = Palette.Pine, fontSize = 15.sp)
                 }
@@ -578,14 +624,74 @@ private fun UseHereButton(hasPoint: Boolean, onMessage: (String) -> Unit, onLoca
 }
 
 @Composable
-private fun ActionDetailEditor(item: ActionItem, apps: List<AppEntry>, onParam: (String) -> Unit, onOpenPicker: () -> Unit) {
+private fun TimeChips(label: String, hour: Int, minute: Int, accent: Color, onChange: (Int, Int) -> Unit) {
+    val hourState = rememberLazyListState(initialFirstVisibleItemIndex = (hour - 1).coerceIn(0, 23))
+    val minState = rememberLazyListState(initialFirstVisibleItemIndex = (minute / 5 - 1).coerceIn(0, 11))
+    Text("$label：${"%02d:%02d".format(Locale.ROOT, hour, minute)}", color = Palette.Ink, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+    LazyRow(state = hourState, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        items((0..23).toList()) { h ->
+            Chip("${h}時", hour == h, accent, onClick = { onChange(h, minute) }, horizontal = 12.dp, fontSize = 13.sp)
+        }
+    }
+    LazyRow(state = minState, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        items((0..55 step 5).toList()) { m ->
+            Chip("${m}分", minute == m, accent, onClick = { onChange(hour, m) }, horizontal = 12.dp, fontSize = 13.sp)
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ActionDetailEditor(item: ActionItem, apps: List<AppEntry>, trigger: TriggerType, onParam: (String) -> Unit, onOpenPicker: () -> Unit) {
     val action = item.type
     Column(Modifier.fillMaxWidth().padding(start = 8.dp, end = 4.dp, bottom = 4.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (item.isMeetingDraft) {
+            Text("通知から予定の作成画面を開きます。仮の日時は今から1時間です。日時と保存先を確認し、必要なときだけ保存してください。", color = Palette.Ink, fontSize = 14.sp)
+            return@Column
+        }
         when (action) {
+            ActionType.SILENT -> {
+                val timed = item.param.isNotBlank()
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Chip("終了時刻なし", !timed, Palette.Amber, onClick = { onParam("") })
+                    Chip("時刻を決める", timed, Palette.Amber, onClick = { if (!timed) onParam("07:00") })
+                }
+                if (timed) {
+                    val time = Logic.readTime(item.param)
+                    TimeChips("終了時刻", time?.hour ?: 7, time?.minute ?: 0, Palette.Amber) { h, m ->
+                        onParam("%02d:%02d".format(Locale.ROOT, h, m))
+                    }
+                    Text("次にこの時刻を迎えたとき、元の着信モードに戻します。", color = Palette.Ink, fontSize = 14.sp)
+                } else {
+                    Text("解除するまでマナーモードが続きます。", color = Palette.Ink, fontSize = 14.sp)
+                }
+            }
+            ActionType.FLASHLIGHT -> {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Chip("点灯のみ", item.param == "on", Palette.Amber, onClick = { onParam("on") })
+                    Chip("点灯と消灯を切替", item.param != "on", Palette.Amber, onClick = { onParam("") })
+                }
+                if (item.param == "on") Text("すでに点いているときは、そのままにします。", color = Palette.Ink, fontSize = 14.sp)
+            }
+            ActionType.SCREEN_KEEP -> {
+                val reading = item.param == "reading"
+                if (trigger == TriggerType.APP_LAUNCH || reading) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Chip("消灯時間を延長", reading, Palette.Amber, onClick = { onParam("reading") })
+                        Chip("延長と復元を切替", !reading, Palette.Amber, onClick = { onParam("toggle") })
+                    }
+                }
+                val note = when {
+                    !reading -> "実行するたびに、消灯時間の延長と復元を切り替えます。"
+                    trigger == TriggerType.APP_LAUNCH -> "対象のアプリを開いている間だけ延長し、離れると元に戻します。手動実行はできません。"
+                    else -> "このきっかけでは「延長と復元を切替」を選んでください。読書中だけ延長する場合は、①で「アプリを開いたら」を選んでください。"
+                }
+                Text(note, color = Palette.Ink, fontSize = 14.sp)
+            }
             ActionType.NOTIFICATION -> OutlinedTextField(value = item.param, onValueChange = onParam, label = { Text("通知の文（空なら「実行しました」）") }, modifier = Modifier.fillMaxWidth(), singleLine = true, shape = RoundedCornerShape(24.dp), colors = OutlinedTextFieldDefaults.colors(focusedContainerColor = Palette.InputFace, unfocusedContainerColor = Palette.InputFace, focusedBorderColor = Palette.Amber, unfocusedBorderColor = Palette.Line, focusedLabelColor = Palette.InkSoft, unfocusedLabelColor = Palette.InkSoft, focusedTextColor = Palette.Ink, unfocusedTextColor = Palette.Ink))
             ActionType.SPEAK -> OutlinedTextField(value = item.param, onValueChange = onParam, label = { Text("読み上げる文（空なら「実行しました」）") }, modifier = Modifier.fillMaxWidth(), singleLine = true, shape = RoundedCornerShape(24.dp), colors = OutlinedTextFieldDefaults.colors(focusedContainerColor = Palette.InputFace, unfocusedContainerColor = Palette.InputFace, focusedBorderColor = Palette.Amber, unfocusedBorderColor = Palette.Line, focusedLabelColor = Palette.InkSoft, unfocusedLabelColor = Palette.InkSoft, focusedTextColor = Palette.Ink, unfocusedTextColor = Palette.Ink))
             ActionType.LAUNCH_APP -> {
-                val selLabel = apps.firstOrNull { it.pkg == item.param }?.label
+                val selLabel = item.param.takeIf { it.isNotBlank() }?.let { Logic.appLabel(it, apps) }
                 Box(Modifier.fillMaxWidth().pressable { onOpenPicker() }.panel(20, Palette.CardWhite).padding(16.dp)) {
                     Text(if (selLabel != null) "起動するアプリ：$selLabel（タップで変更）" else "起動するアプリを選ぶ（必須）", fontWeight = FontWeight.Bold, color = Palette.Amber, fontSize = 15.sp)
                 }

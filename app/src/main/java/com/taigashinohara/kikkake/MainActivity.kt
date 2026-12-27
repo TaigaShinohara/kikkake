@@ -63,7 +63,6 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.ImeAction
@@ -246,10 +245,10 @@ class MainActivity : ComponentActivity() {
 
     // 裏で答えられなかった「AIに聞く」を、前面に出てから実行する
     private fun runTappedAi() {
-        val macro = Engine.takeAiTap(this, intent ?: return) ?: return
+        val tap = Engine.takeAiTap(this, intent ?: return) ?: return
         android.widget.Toast.makeText(this, "回答を作っています…", android.widget.Toast.LENGTH_SHORT).show()
         lifecycleScope.launch(Dispatchers.IO) {
-            val result = Engine.execute(this@MainActivity, macro, manual = true)
+            val result = Engine.executeAiTap(this@MainActivity, tap)
             withContext(Dispatchers.Main) {
                 android.widget.Toast.makeText(this@MainActivity, result.message, android.widget.Toast.LENGTH_LONG).show()
             }
@@ -560,6 +559,10 @@ private fun KikkakeScreens(snackbarHost: SnackbarHostState) {
     val stateStore = remember { StateStore(context) }
     var macros by remember { mutableStateOf(store.load()) }
     var runLog by remember { mutableStateOf(stateStore.recentRuns()) }
+    val undo = remember(context) { SettingUndo(context.applicationContext) }
+    var undoEntries by remember { mutableStateOf(undo.entries()) }
+    var historyId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var showMemos by rememberSaveable { mutableStateOf(false) }
     var monitoringEnabled by remember { mutableStateOf(stateStore.deviceMonitoringEnabled) }
     val monitoringRunning by DeviceMonitorService.running.collectAsState()
     fun setMonitoring(enabled: Boolean) {
@@ -572,6 +575,7 @@ private fun KikkakeScreens(snackbarHost: SnackbarHostState) {
         val stopMacros = store.observe { macros = store.load() }
         val stopState = stateStore.observe { key ->
             if (key == "runLog") runLog = stateStore.recentRuns()
+            if (key?.startsWith(SettingUndo.PREFIX) == true) undoEntries = undo.entries()
             if (key == "deviceMonitoringEnabled") monitoringEnabled = stateStore.deviceMonitoringEnabled
         }
         onDispose { stopMacros(); stopState() }
@@ -629,7 +633,7 @@ private fun KikkakeScreens(snackbarHost: SnackbarHostState) {
     val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { resumeTick++ }
     var askedForNotifications by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(screen, macros, monitoringEnabled, permGuide) {
-        val needsNotifications = monitoringEnabled || macros.any { m -> m.enabled && m.actions.any { it.type.needsRunNotification } }
+        val needsNotifications = monitoringEnabled || macros.any { m -> m.enabled && m.actions.any { it.needsRunNotification } }
         if ((screen == "home" || screen == "customize") && needsNotifications && !askedForNotifications && permGuide == null &&
             Build.VERSION.SDK_INT >= 33 && !Engine.hasNotificationPermission(context)) {
             askedForNotifications = true
@@ -665,19 +669,27 @@ private fun KikkakeScreens(snackbarHost: SnackbarHostState) {
     fun showPermGuideIfNeeded(m: Macro) {
         if (!m.enabled) return
         val keys = missingPermKeys(context, listOf(m))
-        if (keys.isEmpty()) return
+        if ((keys - "exact").isEmpty()) return
         if ("notif" in keys) askedForNotifications = true
         permGuide = m
     }
 
+    fun restoreSettings(id: Long) {
+        scope.launch {
+            val message = withContext(Dispatchers.IO) { undo.restoreOwner(id) }
+            snackbarHost.showSnackbar(message)
+        }
+    }
+
     fun afterMacroChange(id: Long) {
+        if (macros.none { it.id == id && it.enabled } && undoEntries.any { it.owner == id }) restoreSettings(id)
         Engine.syncAlarm(context, id)
         DeviceMonitorService.refresh(context)
         (context as? MainActivity)?.refreshNfcReader()
     }
 
     fun setMacroEnabled(id: Long, enabled: Boolean) {
-        macros = store.update { list -> list.map { if (it.id == id) it.copy(enabled = enabled) else it } }
+        macros = store.update { list -> list.map { if (it.id == id) it.revised(it.copy(enabled = enabled)) else it } }
         afterMacroChange(id)
     }
     fun startWizard(m: Macro?) {
@@ -714,13 +726,11 @@ private fun KikkakeScreens(snackbarHost: SnackbarHostState) {
         scope.launch {
             val res = snackbarHost.showSnackbar("「${m.name}」を消したよ", actionLabel = "元に戻す", duration = SnackbarDuration.Short)
             if (res == SnackbarResult.ActionPerformed) {
-                macros = store.update { list -> if (list.any { it.id == m.id }) list else list + m }
+                macros = store.update { list -> if (list.any { it.id == m.id }) list else list + m.revised(m) }
                 afterMacroChange(m.id)
             }
         }
     }
-
-    fun wizardDraft(): Macro = wizard.toDraft(macros)
 
     fun addMacro(draft: Macro, message: String) {
         stateStore.trialDone = true
@@ -740,7 +750,7 @@ private fun KikkakeScreens(snackbarHost: SnackbarHostState) {
 
     fun persistWizard(draft: Macro) {
         if (wizard.editingId > 0 && macros.any { it.id == wizard.editingId }) {
-            macros = store.update { list -> list.map { if (it.id == wizard.editingId) draft else it } }
+            macros = store.update { list -> list.map { if (it.id == wizard.editingId) it.revised(draft) else it } }
             afterMacroChange(wizard.editingId)
             highlightId = draft.id
             showPermGuideIfNeeded(draft)
@@ -753,6 +763,10 @@ private fun KikkakeScreens(snackbarHost: SnackbarHostState) {
         screen = "home"
     }
 
+    if (showMemos) MemoDialog { showMemos = false }
+    macros.find { it.id == historyId }?.let { m ->
+        HistoryDialog(m, remember(m.id, runLog) { stateStore.runsFor(m.id) }) { historyId = null }
+    }
     if (pickerTarget.isNotEmpty()) {
         BackHandler { pickerTarget = "" }
         val actionIndex = pickerTarget.substringAfter("action:", "").toIntOrNull()
@@ -781,9 +795,13 @@ private fun KikkakeScreens(snackbarHost: SnackbarHostState) {
 
     if (screen == "wizard") {
         BackHandler { if (wizard.step > 1) wizard.step-- else leaveWizard() }
+        val installed = rememberApps()
+        val draft = wizard.toDraft(macros, installed.orEmpty())
+        val issue = draft.configurationIssue()
+        val nameWarning = wizard.duplicateNameWarning(macros, installed.orEmpty())
         val saveWizard = {
-            val draft = wizardDraft()
-            if (draft.enabled && draft.actions.any { it.type.needsActivationConfirmation }) { showLeaveConfirm = false; confirmWizard = draft }
+            if (issue != null) { showLeaveConfirm = false; wizard.step = issue.step }
+            else if (draft.enabled && draft.actions.any { it.type.needsActivationConfirmation }) { showLeaveConfirm = false; confirmWizard = draft }
             else persistWizard(draft)
         }
         wizardHolder.SaveableStateProvider("wizard") {
@@ -802,10 +820,11 @@ private fun KikkakeScreens(snackbarHost: SnackbarHostState) {
                 if (!wizard.isEditing) {
                     val ai = remember { onDeviceAi(stateStore, stamp = aicoreStamp(context)) }
                     DisposableEffect(ai) { onDispose { ai.close() } }
-                    ShortcutDraftCard(ai, rememberApps(), onDraft = { wizard.applyDraft(it) })
+                    ShortcutDraftCard(ai, installed, onDraft = { wizard.applyDraft(it) })
                 }
             },
-            draftNote = wizard.draftNote,
+            draftNote = wizard.draftNote, draft = draft, apps = installed.orEmpty(),
+            nameWarning = nameWarning, onFixStep = { wizard.step = it },
             onDelete = if (wizard.editingId > 0) { { val m = macros.find { it.id == wizard.editingId }; if (m != null) { deleteMacro(m); screen = "home" } } } else null,
             onNext = { if (wizard.step < 3) wizard.step++ },
             onBack = { if (wizard.step > 1) wizard.step-- else leaveWizard() },
@@ -814,10 +833,10 @@ private fun KikkakeScreens(snackbarHost: SnackbarHostState) {
         }
         if (showLeaveConfirm) {
             WizardLeaveDialog(
-                saveBlockedReason = configurationError(TriggerType.valueOf(wizard.trigger), wizard.param, wizard.actions),
+                saveBlockedReason = issue?.message, nameWarning = nameWarning,
                 onSave = saveWizard,
                 onDiscard = { showLeaveConfirm = false; screen = wizardReturn },
-                onContinue = { showLeaveConfirm = false }
+                onContinue = { showLeaveConfirm = false; if (issue != null) wizard.step = issue.step }
             )
         }
         confirmWizard?.let { draft ->
@@ -887,18 +906,16 @@ private fun KikkakeScreens(snackbarHost: SnackbarHostState) {
 
     // テンプレを自分の自動化にする共通処理（フィード／ブックマーク画面で共用）
     val useTemplate: (Template) -> Unit = { t ->
-        if (macros.any { it.name == t.macroName }) {
+        if (macros.any { it.fromTemplate(t) }) {
             stateStore.trialDone = true
             trialDone = true
             scope.launch { snackbarHost.showSnackbar("「${t.macroName}」はもうあるよ") }
         } else {
             // 場所が要るきっかけは、自分の場所が決まるまでオフで置く
             val needsPlace = (t.trigger == TriggerType.LOCATION || t.trigger == TriggerType.SUN_EVENT) && "@" !in t.param
-            val holdOff = (t.macroName == "帰宅モード" && t.trigger == TriggerType.WIFI_CONNECTED && t.param.isBlank()) ||
-                (t.macroName == "車の地図" && t.trigger == TriggerType.BLUETOOTH && t.param.isBlank()) ||
-                (t.macroName == "帰宅セット" && t.trigger == TriggerType.NFC && t.param.isBlank()) ||
-                needsPlace
-            val m = Macro(id = System.currentTimeMillis() + t.title.hashCode(), name = t.macroName, trigger = t.trigger, triggerParam = t.param, actions = t.actions, constraintType = t.constraintType, enabled = !holdOff)
+            val holdOff = t.needsPersonalization
+            val m = Macro(id = System.currentTimeMillis() + t.title.hashCode(), name = t.macroName, trigger = t.trigger,
+                triggerParam = t.param, actions = t.actions, constraintType = t.constraintType, enabled = !holdOff, templateName = t.macroName)
             val message = when (t.macroName) {
                 "帰宅モード" -> if (holdOff) "オフで追加したよ。家のWi-Fi名を入れてからオンにしてね" else "追加したよ！「${t.macroName}」"
                 "車の地図" -> if (holdOff) "オフで追加したよ。車の機器を選んでからオンにしてね" else "追加したよ！「${t.macroName}」"
@@ -932,6 +949,7 @@ private fun KikkakeScreens(snackbarHost: SnackbarHostState) {
             onOpenAiSettings = { showAiSettings = true },
             onExport = { if (exportKinds().isEmpty()) shareExport() else showExportConfirm = true },
             onOpenImport = { showImport = true },
+            onMemos = { showMemos = true },
             monitoringEnabled = monitoringEnabled, monitoringRunning = monitoringRunning, onToggleMonitoring = { setMonitoring(it) },
             dayFeedEnabled = dayFeedEnabled,
             dayFeedPermMissing = remember(resumeTick) { !Engine.hasCalendarReadPermission(context) },
@@ -958,28 +976,11 @@ private fun KikkakeScreens(snackbarHost: SnackbarHostState) {
     }
 
     if (screen == "feed") {
-        // フィードがホーム。戻るはアプリ終了に任せる（BackHandler は置かない）
+        // 初回だけ、例の一覧からも追加せずに見本の選択へ戻れる。
+        BackHandler(enabled = !trialDone && showExamples) { showExamples = false }
         FeedScreen(
             macros = macros,
             showTrial = !trialDone,
-            onTrialPick = { key ->
-                stateStore.trialDone = true; trialDone = true
-                if (key == "unknown") {
-                    scope.launch { snackbarHost.showSnackbar("まだ置いていないよ。下の一覧から選んでね") }
-                } else {
-                    val wanted = if (key == "battery") "電池節約" else "夜の静かモード"
-                    val t = Templates.firstOrNull { it.macroName == wanted }
-                    if (t == null) {
-                        // 名前で見つからないときは何も置かない
-                    } else if (macros.any { it.name == t.macroName }) {
-                        screen = "home"
-                    } else {
-                        val m = Macro(id = System.currentTimeMillis() + t.title.hashCode(), name = t.macroName, trigger = t.trigger, triggerParam = t.param, actions = t.actions, constraintType = t.constraintType, enabled = true)
-                        addMacro(m, "置いたよ！「${t.macroName}」")
-                        screen = "home"
-                    }
-                }
-            },
             showExamples = showExamples,
             onBrowseExamples = { showExamples = true },
             onOpenHelp = { helpReturn = "feed"; screen = "help" },
@@ -997,6 +998,10 @@ private fun KikkakeScreens(snackbarHost: SnackbarHostState) {
 
     // ここから先はマイセット画面（旧ホーム）。戻るとフィード（ホーム）へ
     BackHandler { screen = "feed" }
+    val permissions = remember(resumeTick, monitoringRunning, monitoringEnabled, macros, permGuide) { Engine.snapshotPermState(context) }
+    val battery = if (macros.any { it.enabled && it.trigger == TriggerType.BATTERY_LOW }) currentBatteryLevel() else -1
+    val installed = if (macros.any { it.trigger == TriggerType.APP_LAUNCH || it.trigger == TriggerType.APP_CLOSED ||
+            it.trigger == TriggerType.NOTIFICATION_POSTED }) rememberApps().orEmpty() else emptyList()
 
     Scaffold(
         containerColor = Color.Transparent,
@@ -1039,6 +1044,9 @@ private fun KikkakeScreens(snackbarHost: SnackbarHostState) {
                     Spacer(Modifier.width(6.dp))
                     Text("ブックマーク" + if (bookmarks.isNotEmpty()) "（${bookmarks.size}）" else "", color = Palette.Link, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                 }
+                undoEntries.filter { entry -> macros.none { it.id == entry.owner } }.groupBy { it.owner }.forEach { (id, entries) ->
+                    UndoControl(entries.joinToString("・") { it.label }) { restoreSettings(id) }
+                }
                 if (runLog.isNotEmpty() && macros.isNotEmpty()) {
                     Text("実行履歴へ", Modifier.pressable {
                         scope.launch { listState.scrollToItem(HomeList.HEADER_ITEMS + macros.size) }
@@ -1062,15 +1070,24 @@ private fun KikkakeScreens(snackbarHost: SnackbarHostState) {
                 }
             }
             items(macros, key = { it.id }) { m ->
+                val missing = missingPermKeys(listOf(m), permissions)
                 MacroTile(
+                    missing = missing, apps = installed, battery = battery,
+                    onResolve = {
+                        if (missing - "exact" == setOf("monitor")) setMonitoring(true)
+                        else showPermGuideIfNeeded(m)
+                    },
+                    onHistory = { historyId = m.id }, onMemos = { showMemos = true },
+                    undoLabel = undoEntries.filter { it.owner == m.id }.joinToString("・") { it.label },
+                    onUndo = { restoreSettings(m.id) },
                     macro = m, compact = compact && macros.size >= 5, highlighted = m.id == highlightId,
                     justAdded = m.id == tryNowId,
                     testing = m.id in testsRunning, run = pulses[m.id] ?: 0L,
                     onTryNow = { testWithConfirmation(m) },
                     onToggle = {
-                        val configuration = configurationError(m.trigger, m.triggerParam, m.actions)
+                        val configuration = m.configurationError()
                         if (!m.enabled && configuration != null) {
-                            scope.launch { snackbarHost.showSnackbar(configuration) }
+                            startWizard(m)
                         } else if (!m.enabled && m.actions.any { it.type.needsActivationConfirmation }) {
                             confirmEnable = m
                         } else {
@@ -1201,7 +1218,7 @@ fun CustomizeScreen(
     onRequestCalendar: () -> Unit = {},
     monitoringEnabled: Boolean = false, monitoringRunning: Boolean = false, onToggleMonitoring: (Boolean) -> Unit = {},
     stateStore: StateStore? = null,
-    aiKeyLabel: String? = null
+    aiKeyLabel: String? = null, onMemos: () -> Unit = {}
 ) {
     Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp)) {
         Spacer(Modifier.height(12.dp))
@@ -1252,6 +1269,7 @@ fun CustomizeScreen(
             Box(Modifier.fillMaxWidth().panel(20, Palette.CardWhite).padding(16.dp)) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("データの管理", fontWeight = FontWeight.Bold, color = Palette.Ink, fontSize = 16.sp)
+                    TextButton(onClick = onMemos) { Text("メモを見る", color = Palette.Link) }
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         TapTarget(onClick = { onExport() }, pressStyle = true) {
 Box(Modifier.clip(RoundedCornerShape(15.dp)).background(Palette.LinkBg).padding(horizontal = 16.dp, vertical = 9.dp)) {
@@ -1283,37 +1301,6 @@ Box(Modifier.clip(RoundedCornerShape(15.dp)).background(Palette.LinkBg).padding(
     }
 }
 
-// 初回だけフィード先頭に出る「試し置き」カード（旧オンボーディングの吸収先、C-2）
-@Composable
-fun TrialCard(onPick: (String) -> Unit, onBrowse: () -> Unit) {
-    Box(Modifier.fillMaxWidth().panel(20, Palette.PineBg).padding(18.dp)) {
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            var demo by remember { mutableStateOf(0L) }
-            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Palette.CardWhite)
-                .pressable { demo++ }, horizontalAlignment = Alignment.CenterHorizontally) {
-                Karakuri(TriggerType.TIME, "22:00", listOf(ActionItem(ActionType.SILENT)), ConstraintType.NONE, height = 116, run = demo)
-                Text("見本を動かす", Modifier.tapTarget(), fontSize = 15.sp, color = Palette.Link, fontWeight = FontWeight.Bold)
-                Text("絵だけが動きます。保存や設定変更はありません。", Modifier.padding(start = 12.dp, end = 12.dp, bottom = 10.dp),
-                    color = Palette.InkSoft, fontSize = 13.sp, lineHeight = 19.sp)
-            }
-            Text("はじめて？ 困りごとを1つ選んでね", fontWeight = FontWeight.Bold, fontSize = 17.sp, color = Palette.Pine)
-            Text("選ぶと自動化をオンで追加します。あとから変更できます。", color = Palette.Ink, fontSize = 14.sp, lineHeight = 22.sp)
-            listOf("night" to "夜に音が鳴って困る", "battery" to "電池の減りが気になる").forEach { (key, label) ->
-                Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Palette.CardWhite).pressable { onPick(key) }.padding(horizontal = 16.dp, vertical = 13.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        PartIcon(if (key == "night") Part.MOON else Part.LOW, Palette.Pine)
-                        Column(Modifier.weight(1f)) {
-                            Text(label, fontWeight = FontWeight.Bold, fontSize = 15.sp, color = Palette.Ink)
-                            Text(if (key == "night") "22時にマナーモードにして画面を暗くする" else "電池が20%以下で画面を暗くして通知",
-                                color = Palette.InkSoft, fontSize = 13.sp, lineHeight = 19.sp)
-                        }
-                    }
-                }
-            }
-            Text("ほかの例を見る", color = Palette.InkSoft, fontWeight = FontWeight.Bold, fontSize = 14.sp, modifier = Modifier.clickable(role = Role.Button) { onBrowse() }.tapTarget().padding(horizontal = 4.dp))
-        }
-    }
-}
 
 // 「今日のおすすめ」の表示に要る分（ストリップ文面とおすすめ）だけを持つ（v2.14.0）
 data class DayFeedUi(val stripText: String, val recommended: List<Template>)
@@ -1322,7 +1309,9 @@ data class DayFeedUi(val stripText: String, val recommended: List<Template>)
 @Composable
 fun rememberDayFeed(enabled: Boolean, macros: List<Macro>, refreshKey: Int): DayFeedUi? {
     val context = LocalContext.current
-    val addedNames = macros.map { it.name }.toSet()
+    val addedNames = remember(macros) {
+        Templates.filter { t -> macros.any { it.fromTemplate(t) } }.mapTo(mutableSetOf()) { it.macroName }
+    }
     // 復帰（refreshKey）や追加のたびに空へ戻すと、おすすめが一瞬消えて一覧が跳ねる。前の値を残したまま、新しい結果で置き換える
     var state by remember { mutableStateOf<DayFeedUi?>(null) }
     LaunchedEffect(context, enabled, refreshKey, addedNames) {
@@ -1369,7 +1358,7 @@ fun TodayStrip(text: String) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun FeedScreen(macros: List<Macro>, onUse: (Template) -> Unit, onOpenMySet: () -> Unit, showTrial: Boolean = false, onTrialPick: (String) -> Unit = {}, showExamples: Boolean = true, onBrowseExamples: () -> Unit = {}, onOpenHelp: () -> Unit = {}, bookmarks: Set<String> = emptySet(), onToggleBookmark: (Template) -> Unit = {}, onOpenBookmarks: () -> Unit = {}, dayFeedEnabled: Boolean = false, refreshKey: Int = 0, monitoringRunning: Boolean = false,
+fun FeedScreen(macros: List<Macro>, onUse: (Template) -> Unit, onOpenMySet: () -> Unit, showTrial: Boolean = false, showExamples: Boolean = true, onBrowseExamples: () -> Unit = {}, onOpenHelp: () -> Unit = {}, bookmarks: Set<String> = emptySet(), onToggleBookmark: (Template) -> Unit = {}, onOpenBookmarks: () -> Unit = {}, dayFeedEnabled: Boolean = false, refreshKey: Int = 0, monitoringRunning: Boolean = false,
                onCreate: (() -> Unit)? = null, listState: LazyListState = rememberLazyListState(), expandedNames: Set<String>? = null, onToggleExpanded: (String) -> Unit = {}) {
     val catalog = !showTrial || showExamples
     val permNeeds = rememberPermNeeds(refreshKey, monitoringRunning)
@@ -1411,15 +1400,18 @@ Box(Modifier.clip(RoundedCornerShape(15.dp)).background(Palette.LinkBg).padding(
                 }
             }
             // 一覧は下のマイセットボタンの手前で終わらせる。ボタンを一覧の上に浮かせると、
-            // スクロール位置によってカードの「これを使う」に重なるため（3ボタンナビでも隠れない）
+            // スクロール位置によってカードの追加ボタンに重なるため（3ボタンナビでも隠れない）
+            val trialState = rememberSaveableStateHolder()
             if (!catalog) {
                 Column(Modifier.weight(1f).fillMaxWidth().navigationBarsPadding().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                    TrialCard(onPick = onTrialPick, onBrowse = onBrowseExamples)
+                    trialState.SaveableStateProvider("trial") {
+                        TrialCard(onUse, onBrowseExamples, onCreate, permNeeds)
+                    }
                 }
             } else LazyColumn(state = listState, contentPadding = PaddingValues(bottom = 16.dp), modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 if (showTrial) {
                     item(key = "trialHint") {
-                        Text("気に入ったら「これを使う」で、自分の自動化になります。", color = Palette.InkSoft, fontSize = 14.sp, lineHeight = 22.sp)
+                        Text("絵を押すと見本が動きます。追加するまで保存も許可もいりません。", color = Palette.InkSoft, fontSize = 14.sp, lineHeight = 22.sp)
                     }
                 }
                 // 「今日のおすすめ」：ストリップ＋おすすめカードを先頭へ（おすすめは通常の一覧からは抜いて二重に出さない、v2.14.0）
@@ -1428,9 +1420,9 @@ Box(Modifier.clip(RoundedCornerShape(15.dp)).background(Palette.LinkBg).padding(
                     // 項目にキーを付ける：先頭におすすめが出入りしても、見ていたカードの位置を保つ
                     itemsIndexed(dayFeed.recommended, key = { _, t -> "rec:" + t.macroName }) { _, t -> FeedCard(t, Templates.indexOf(t), added = false, expanded = expandedNames?.contains(t.macroName), onToggleExpanded = { onToggleExpanded(t.macroName) }, onUse = { onUse(t) }, bookmarked = t.macroName in bookmarks, onToggleBookmark = { onToggleBookmark(t) }, missingKeys = permNeeds[t.macroName] ?: emptySet(), recommended = true, modifier = Modifier.animateItem()) }
                 }
-                itemsIndexed(Templates.filter { it.macroName !in recNames }, key = { _, t -> t.macroName }) { _, t -> FeedCard(t, Templates.indexOf(t), added = macros.any { it.name == t.macroName }, expanded = expandedNames?.contains(t.macroName), onToggleExpanded = { onToggleExpanded(t.macroName) }, onUse = { onUse(t) }, bookmarked = t.macroName in bookmarks, onToggleBookmark = { onToggleBookmark(t) }, missingKeys = permNeeds[t.macroName] ?: emptySet(), modifier = Modifier.animateItem()) }
+                itemsIndexed(Templates.filter { it.macroName !in recNames }, key = { _, t -> t.macroName }) { _, t -> FeedCard(t, Templates.indexOf(t), added = macros.any { it.fromTemplate(t) }, expanded = expandedNames?.contains(t.macroName), onToggleExpanded = { onToggleExpanded(t.macroName) }, onUse = { onUse(t) }, bookmarked = t.macroName in bookmarks, onToggleBookmark = { onToggleBookmark(t) }, missingKeys = permNeeds[t.macroName] ?: emptySet(), modifier = Modifier.animateItem()) }
             }
-            // つくったものへのボタン。最初の困りごと選択中は出さない（選択肢を1つに保つ）
+            // 最初の見本を選ぶ画面では、まだ空の「つくったもの」を出さない。
             if (catalog) FlowRow(
                 Modifier.fillMaxWidth().background(Palette.CardWhite).navigationBarsPadding().padding(12.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -1472,7 +1464,7 @@ fun BookmarksScreen(macros: List<Macro>, bookmarks: Set<String>, onUse: (Templat
                 val permNeeds = rememberPermNeeds(refreshKey, monitoringRunning)
                 val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
                 LazyColumn(contentPadding = PaddingValues(bottom = 40.dp + navBottom, top = 14.dp), modifier = Modifier.fillMaxSize().padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                    itemsIndexed(saved, key = { _, iv -> iv.value.macroName }) { _, iv -> FeedCard(iv.value, iv.index, added = macros.any { it.name == iv.value.macroName }, expanded = expandedNames?.contains(iv.value.macroName), onToggleExpanded = { onToggleExpanded(iv.value.macroName) }, onUse = { onUse(iv.value) }, bookmarked = true, onToggleBookmark = { onToggleBookmark(iv.value) }, missingKeys = permNeeds[iv.value.macroName] ?: emptySet()) }
+                    itemsIndexed(saved, key = { _, iv -> iv.value.macroName }) { _, iv -> FeedCard(iv.value, iv.index, added = macros.any { it.fromTemplate(iv.value) }, expanded = expandedNames?.contains(iv.value.macroName), onToggleExpanded = { onToggleExpanded(iv.value.macroName) }, onUse = { onUse(iv.value) }, bookmarked = true, onToggleBookmark = { onToggleBookmark(iv.value) }, missingKeys = permNeeds[iv.value.macroName] ?: emptySet()) }
                 }
             }
         }
@@ -1539,9 +1531,13 @@ fun FeedCard(t: Template, index: Int, added: Boolean, onUse: () -> Unit, modifie
     var localExpanded by remember { mutableStateOf(false) }
     val isExpanded = expanded ?: localExpanded
     val toggle = { if (expanded != null) onToggleExpanded() else localExpanded = !localExpanded }
+    var preview by remember(t.macroName) { mutableLongStateOf(0L) }
     Box(modifier.fillMaxWidth().panel(20, Palette.CardWhite)) {
         Column {
-            Karakuri(t.trigger, t.param, t.actions, t.constraintType)
+            TemplatePreview(t, preview) {
+                preview++
+                if (!isExpanded) toggle()
+            }
             Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             // v2.15.0：カードの主役を「機能名」から「使うとどうなるか（結果）」へ。頭に場面チップ（どこで効くか）、名前は小さい字で添える
             FlowRow(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -1549,7 +1545,7 @@ fun FeedCard(t: Template, index: Int, added: Boolean, onUse: () -> Unit, modifie
                 FeedChip(sceneLabel, Palette.Line, Palette.InkSoft, t.trigger.part)
                 if (t.badge.isNotBlank()) {
                     Spacer(Modifier.width(8.dp))
-                    // 推しの印。主ボタン（これを使う）と同じベタ塗りにすると、押せないボタンに見える
+                    // 推しの印。追加ボタンと同じベタ塗りにすると、押せないボタンに見える
                     Box(Modifier.clip(RoundedCornerShape(15.dp)).background(Palette.PineBg).padding(horizontal = 10.dp, vertical = 5.dp)) {
                         Text(t.badge, color = Palette.Pine, fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1)
                     }
@@ -1575,35 +1571,32 @@ Box(Modifier.clip(RoundedCornerShape(15.dp)).background(if (bookmarked) Palette.
                 // 紹介文は「仕組み」の側へ移した（v2.15.0）。畳んだ状態の主役は結果の一文だけにする
                 if (t.note.isNotBlank()) Text(t.note, color = Palette.InkSoft, fontSize = 14.sp, lineHeight = 22.sp, style = TextStyle(lineBreak = LineBreak(LineBreak.Strategy.HighQuality, LineBreak.Strictness.Normal, LineBreak.WordBreak.Phrase)))
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    FeedChip(t.trigger.label + if (t.param.isNotBlank() && !t.param.contains(".") && t.trigger != TriggerType.LOCATION && t.trigger != TriggerType.SUN_EVENT) " ${t.param}" else "", Palette.PineBg, Palette.Pine, t.trigger.part)
+                    FeedChip(t.previewTrigger(), Palette.PineBg, Palette.Pine, t.trigger.part)
                     t.actions.forEach { a ->
                         Text("→", color = Palette.InkSoft, fontSize = 13.sp, modifier = Modifier.padding(top = 5.dp))
-                        FeedChip(a.type.label, Palette.AmberBg, Palette.Amber, a.type.part)
+                        FeedChip(a.previewAction(), Palette.AmberBg, Palette.Amber, a.type.part)
                     }
                     if (t.constraintType != ConstraintType.NONE) {
                         Text("＋", color = Palette.InkSoft, fontSize = 13.sp, modifier = Modifier.padding(top = 5.dp))
                         FeedChip(t.constraintType.label, Palette.BrickBg, Palette.Brick, t.constraintType.part)
                     }
                 }
-                if (t.trigger.needsDeviceMonitor) Text("画面を閉じても動かすには、見守る設定が要ります", color = Palette.InkSoft, fontSize = 13.sp)
-            }
-            // 許可の表示はボタンと並ぶので、ピル型にすると「押せるもの」に見える。平らなラベル（点＋文字）にして、状態表示だと分かる形にする（v2.13.3）。何の許可かも書く
-            // v2.13.4：ボタン行と横並びだと、バッジ＋大きい文字設定でラベルの場所が潰れて名前が「…」だけになった（実機確認）。ボタン行の上に独立した行として置く
-            if (!added) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                    Box(Modifier.size(7.dp).clip(RoundedCornerShape(15.dp)).background(if (missingKeys.isNotEmpty()) Palette.Link else Palette.Pine))
-                    Text(
-                        if (missingKeys.isEmpty()) "すぐ試せる" else "許可が要る：" + missingKeys.take(2).joinToString("・") { permKeyLabel(it) } + if (missingKeys.size > 2) " ほか" else "",
-                        // 大きい文字でも何の設定かが読めるよう、2行まで折り返す
-                        color = Palette.InkSoft, fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis
-                    )
-                }
             }
             if (recommended) Text("今日のおすすめ", color = Palette.Link, fontWeight = FontWeight.Bold, fontSize = 14.sp)
             if (added) {
                 Text("追加済み ✓", color = Palette.InkSoft, fontWeight = FontWeight.Bold, fontSize = 14.sp)
             } else {
-                PrimaryButton("これを使う", Modifier.fillMaxWidth(), onClick = onUse)
+                if (t.needsPersonalization) {
+                    val instruction = when (t.trigger) {
+                        TriggerType.WIFI_CONNECTED -> "自宅のWi-Fi名を入力"
+                        TriggerType.BLUETOOTH -> "車の機器を選択"
+                        TriggerType.NFC -> "タグを登録"
+                        else -> "場所を設定"
+                    }
+                    Text("追加後に「編集」で${instruction}してください。", color = Palette.InkSoft, fontSize = 13.sp, lineHeight = 20.sp)
+                }
+                TemplateSetup(missingKeys)
+                PrimaryButton(if (t.needsPersonalization) "オフで追加" else "オンで追加", Modifier.fillMaxWidth(), onClick = onUse)
             }
             }
         }
@@ -1658,7 +1651,7 @@ fun RunLogSection(entries: List<RunEntry>) {
                     Text(time, color = Palette.InkSoft, fontSize = 13.sp, modifier = Modifier.align(Alignment.CenterVertically))
                 }
                 Text(entry.name, fontSize = 15.sp, color = Palette.Ink, fontWeight = FontWeight.Bold)
-                if (entry.status != "ok" && entry.detail.isNotBlank()) Text(entry.detail, color = Palette.InkSoft, fontSize = 13.sp)
+                if (entry.detail.isNotBlank() && entry.detail != "実行しました ✓") Text(entry.detail, color = Palette.InkSoft, fontSize = 13.sp)
             }
         }
     }
@@ -1696,16 +1689,16 @@ fun HelpScreen(onBack: () -> Unit) {
                 Text("使い方", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = Palette.Ink)
             }
             Karakuri(TriggerType.BATTERY_RISES, "100%", listOf(ActionItem(ActionType.SPEAK)), ConstraintType.NONE)
-            Text("つくったものの「＋ つくる」から、自分でも作れます。", fontSize = 15.sp, color = Palette.InkSoft, lineHeight = 24.sp)
+            Text("例の絵を押すと、保存も端末の操作もなしで見本が動きます。自分で作るときは「＋ つくる」から。", fontSize = 15.sp, color = Palette.InkSoft, lineHeight = 24.sp)
             Column {
                 HelpStep("1", Palette.Pine, Palette.PineBg, "きっかけを選ぶ", "「22時になったら」「電池が減ったら」みたいな、始まりの合図。", helpTriggerExamples(), showLine = true)
                 HelpStep("2", Palette.Amber, Palette.AmberBg, "やることを選ぶ", "静かにする、通知する…。組み合わせもOK。", helpActionExamples(), showLine = true)
-                HelpStep("3", Palette.Brick, Palette.BrickBg, "保存するだけ", "あとはスマホがやってくれる。「今すぐ実行」で端末を操作できます。", emptyList(), showLine = false)
+                HelpStep("3", Palette.Brick, Palette.BrickBg, "保存して設定を確認", "「つくったもの」で必要な許可を確認。「今すぐ実行」は条件や待ち時間を飛ばして実際に端末を操作します。", emptyList(), showLine = false)
             }
             Box(Modifier.fillMaxWidth().panel(20, Palette.CardWhite).padding(16.dp)) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("困ったときは", fontWeight = FontWeight.Bold, fontSize = 18.sp, color = Palette.Ink)
-                    HelpTip("動かない時は、つくったものの「動かすための許可」を見てね。足りない許可があると動きません。")
+                    HelpTip("「要設定」が出たらカードから設定できます。きっかけを検出できると、許可済みの動作だけでも実行されます。止めるにはオフにしてください。")
                     HelpTip("充電・ヘッドホン・Wi-Fi・電池・アプリの開閉・場所には、画面を閉じても見守る設定が要ります。")
                 }
             }
@@ -1756,26 +1749,30 @@ fun PermissionSection(tick: Int, macros: List<Macro>, onStartMonitoring: () -> U
     if (keys.isEmpty()) return
     Box(Modifier.fillMaxWidth().panel(20, Palette.LinkBg).padding(16.dp)) {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("動かすための許可", fontWeight = FontWeight.Bold, fontSize = 17.sp, color = Palette.Link)
+            Text(if (keys == setOf("exact")) "時刻の精度（任意）" else "動かすための許可", fontWeight = FontWeight.Bold, fontSize = 17.sp, color = Palette.Link)
             MissingPermRows(macros.filter { it.enabled }, tick, compact = true, onStartMonitoring = onStartMonitoring)
         }
     }
 }
 
 // 足りない許可のキー一覧（保存直後の案内と共通で使う）
+internal val ActionItem.needsRunNotification: Boolean
+    get() = type.needsRunNotification || isMeetingDraft ||
+        (type == ActionType.CLIPBOARD_COPY && Build.VERSION.SDK_INT >= 29)
+
 fun missingPermKeys(context: Context, macros: List<Macro>): Set<String> = missingPermKeys(macros, Engine.snapshotPermState(context))
 
 // スナップショット版：システムへの問い合わせは含まない純粋な判定（v2.11.0）
 fun missingPermKeys(macros: List<Macro>, s: Engine.PermState): Set<String> {
     val keys = mutableSetOf<String>()
-    if (macros.any { m -> m.actions.any { it.type.needsRunNotification } } && !s.notif) keys += "notif"
+    if (macros.any { m -> m.actions.any { it.needsRunNotification } } && !s.notif) keys += "notif"
     if (macros.any { m -> m.actions.any { it.type == ActionType.SILENT || it.type == ActionType.SILENT_OFF || it.type == ActionType.DND_ON || it.type == ActionType.DND_OFF } } && !s.dnd) keys += "dnd"
     if (macros.any { m -> m.actions.any { it.type == ActionType.BRIGHTNESS_DOWN || it.type == ActionType.BRIGHTNESS_UP || it.type == ActionType.ROTATE_OFF || it.type == ActionType.ROTATE_ON || it.type == ActionType.SCREEN_KEEP } } && !s.write) keys += "write"
-    if (macros.any { it.trigger.isScheduled } && !s.exact) keys += "exact"
+    if (macros.any { m -> m.trigger.isScheduled || m.actions.any { it.type == ActionType.SILENT && it.param.isNotBlank() } } && !s.exact) keys += "exact"
     if (macros.any { it.trigger == TriggerType.APP_LAUNCH } && !s.usage) keys += "usage"
     if (macros.any { it.trigger == TriggerType.APP_CLOSED } && !s.usage) keys += "usage"
     if ((macros.any { it.trigger == TriggerType.LOCATION || it.trigger == TriggerType.SUN_EVENT } || macros.any { m -> m.actions.any { it.type == ActionType.LOCATION_NOTIFY || it.type == ActionType.WEATHER_NOTIFY } }) && !s.location) keys += "location"
-    if (macros.any { m -> m.actions.any { it.type == ActionType.CALENDAR_ADD } } && !s.calendar) keys += "calendar"
+    if (macros.any { m -> m.actions.any { it.type == ActionType.CALENDAR_ADD && !it.isMeetingDraft } } && !s.calendar) keys += "calendar"
     if (macros.any { it.trigger == TriggerType.BLUETOOTH } && !s.bt) keys += "bt"
     // 名前つき Wi-Fi は SSID を読む。正確な位置情報・端末の位置情報スイッチ・裏で読むための「常に許可」の3つが要る。
     // 1つでも欠けると SSID が伏せられ、その自動化は一度も動かない
@@ -1807,7 +1804,7 @@ fun MissingPermRows(macros: List<Macro>, tick: Int, compact: Boolean = false, on
     if ("notif" in keys) PermRow("通知", "実行結果や画面を開く案内に必要", "出てきた窓か開いた画面で「通知」を許可してね", compact = compact) { askNotif() }
     if ("dnd" in keys) PermRow("マナーモードの許可", "着信音の変更に必要", "開いた一覧で『きっかけ』を選んでオンにしてね", compact = compact) { open("dnd") }
     if ("write" in keys) PermRow("システム設定の変更", "明るさ、回転、消灯時間の変更に必要", "開いた画面でスイッチをオンにしてね", compact = compact) { open("write") }
-    if ("exact" in keys) PermRow("正確なアラームの許可", "許可がないと、時刻が数分ずれることがあります", "開いた画面で許可してね", compact = compact) { open("exact") }
+    if ("exact" in keys) PermRow("正確なアラーム（任意）", "許可がなくても動きますが、時刻がずれることがあります", "時刻のずれを減らしたい場合に許可", compact = compact) { open("exact") }
     if ("usage" in keys) PermRow("使用状況へのアクセス", "アプリの開閉を検出するために必要", "開いた一覧で『きっかけ』を選んで許可してね", compact = compact) { open("usage") }
     if ("location" in keys) PermRow("位置情報", "場所・天気・日の出や日の入りに必要", "「正確な位置情報」を許可してね", compact = compact) { askLocation() }
     if ("location_always" in keys) PermRow("位置情報を常に許可", "アプリを閉じたあとも「家に着いたら」（場所・Wi-Fi名）を見るために必要", "開いた画面で「権限」→「位置情報」→「常に許可」を選んでね", compact = compact) { open("location_always") }
@@ -1829,17 +1826,17 @@ fun permGuideTitle(count: Int): String = when (count) {
 fun PermGuideDialog(macro: Macro, tick: Int, onClose: () -> Unit, onStartMonitoring: () -> Unit = {}) {
     val context = LocalContext.current
     val running by DeviceMonitorService.running.collectAsState()
-    val keys = remember(tick, macro, running) { missingPermKeys(context, listOf(macro)) }
+    val keys = remember(tick, macro, running) { missingPermKeys(context, listOf(macro)) - "exact" }
     AlertDialog(
         onDismissRequest = onClose,
         title = { Text(permGuideTitle(keys.size), color = Palette.Ink) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 if (keys.isEmpty()) {
                     Text("全部そろったよ。これで「${macro.name}」が動きます。", color = Palette.Ink, fontSize = 15.sp, lineHeight = 24.sp)
                 } else {
-                    Text("「${macro.name}」を動かすために、次だけ許可してね。", color = Palette.Ink, fontSize = 15.sp, lineHeight = 24.sp)
-                    Text("閉じたあとの「今すぐ実行」で、待ち時間は飛ばして動きを確認できます。", color = Palette.InkSoft, fontSize = 13.sp, lineHeight = 21.sp)
+                    Text("「${macro.name}」の動作に使う設定です。", color = Palette.Ink, fontSize = 15.sp, lineHeight = 24.sp)
+                    Text("きっかけを検出できると、許可済みの動作だけでも実行されます。止めるには自動化をオフにしてください。", color = Palette.InkSoft, fontSize = 13.sp, lineHeight = 21.sp)
                     MissingPermRows(listOf(macro.copy(enabled = true)), tick, onStartMonitoring = onStartMonitoring)
                     Text("許可は、あとから「動かすための許可」でもできます。", color = Palette.InkSoft, fontSize = 13.sp, lineHeight = 21.sp)
                 }
@@ -1896,23 +1893,27 @@ fun TileAction(text: String, modifier: Modifier = Modifier, enabled: Boolean = t
 @Composable
 fun MacroTile(
     macro: Macro, highlighted: Boolean, onToggle: () -> Unit, onTest: () -> Unit, onEdit: () -> Unit,
-    justAdded: Boolean = false, onTryNow: () -> Unit = {}, testing: Boolean = false, run: Long = 0L, compact: Boolean = false
+    justAdded: Boolean = false, onTryNow: () -> Unit = {}, testing: Boolean = false, run: Long = 0L, compact: Boolean = false,
+    missing: Set<String> = emptySet(), apps: List<AppEntry> = emptyList(), battery: Int = -1,
+    onResolve: () -> Unit = {}, onHistory: () -> Unit = {}, onMemos: () -> Unit = {},
+    undoLabel: String = "", onUndo: () -> Unit = {}
 ) {
+    val blocked = macro.enabled && ((missing - "exact").isNotEmpty() || macro.configurationError() != null)
     val paper by androidx.compose.animation.animateColorAsState(
         if (highlighted) Palette.AmberBg else Palette.CardWhite, label = "保存したカード")
     Column(Modifier.fillMaxWidth().panel(22, paper)) {
         if (!compact) Karakuri(macro.trigger, macro.triggerParam, macro.actions, macro.constraintType,
-            height = 110, enabled = macro.enabled, run = run)
+            height = 110, enabled = macro.enabled && !blocked, run = run)
         Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(macro.name, Modifier.weight(1f), color = Palette.Ink, fontWeight = FontWeight.Bold,
                     fontSize = 18.sp, lineHeight = 24.sp)
-                Text(if (macro.enabled) "オン" else "オフ", Modifier.padding(horizontal = 8.dp),
-                    color = Palette.InkSoft, fontSize = 14.sp)
+                Text(if (blocked) "要設定" else if (macro.enabled) "オン" else "オフ", Modifier.padding(horizontal = 8.dp),
+                    color = if (blocked) Palette.Amber else Palette.InkSoft, fontSize = 14.sp)
                 Switch(checked = macro.enabled, onCheckedChange = { onToggle() },
-                    modifier = Modifier.semantics { contentDescription = macro.name })
+                    modifier = Modifier.semantics { contentDescription = macro.name; if (blocked) stateDescription = "オン・要設定" })
             }
-            val (trigger, action) = Logic.tileSummaryParts(macro)
+            val (trigger, action) = Logic.tileSummaryParts(macro, apps, copyFromNotification = Build.VERSION.SDK_INT >= 29)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 FeedChip(trigger, Palette.PineBg, Palette.Pine, macro.trigger.part)
                 if (action != null) FeedChip(action, Palette.AmberBg, Palette.Amber, macro.actions.firstOrNull()?.type?.part)
@@ -1920,7 +1921,8 @@ fun MacroTile(
             }
             val hasCondition = macro.constraintType != ConstraintType.NONE
             val hasWait = macro.actions.any { it.type == ActionType.WAIT }
-            val bypass = hasCondition || hasWait
+            ReadyState(macro, missing, battery, onResolve, onEdit)
+            if (undoLabel.isNotEmpty()) UndoControl(undoLabel, onUndo)
             val runDescription = if (testing) "「${macro.name}」を実行中" else buildString {
                 append("「${macro.name}」を今すぐ実行")
                 if (!macro.enabled) append("。オフでも実行します")
@@ -1930,16 +1932,18 @@ fun MacroTile(
                     hasWait -> append("。待ち時間を飛ばします")
                 }
             }
-            if (justAdded || bypass || !macro.enabled) {
-                val hint = when {
-                    bypass -> "手動では条件と待ち時間を飛ばして実行します。"
-                    !macro.enabled -> "オフでも「今すぐ実行」で今だけ実行できます。"
-                    else -> "この端末で実際に動作します。"
-                }
-                Text(hint, color = Palette.InkSoft, fontSize = 13.sp, lineHeight = 19.sp)
-            }
+            val reading = macro.isReadingOnly
+            val context = LocalContext.current
+            val launch = remember(macro, apps) { if (reading) context.packageManager.getLaunchIntentForPackage(macro.triggerParam) else null }
+            Text(if (reading) "対象のアプリを開くと延長し、離れると元に戻します。" else macro.manualPreview(),
+                color = Palette.InkSoft, fontSize = 13.sp, lineHeight = 19.sp)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                if (justAdded) {
+                if (reading) {
+                    TileAction(if (launch == null) "アプリ未検出" else "対象アプリを開く", Modifier.weight(2f),
+                        enabled = launch != null && !blocked && macro.enabled) {
+                        if (launch != null) runCatching { context.startActivity(launch) }
+                    }
+                } else if (justAdded && !blocked) {
                     PrimaryButton(if (testing) "実行中…" else "▶ 今すぐ実行",
                         Modifier.weight(2f).semantics { contentDescription = runDescription }, enabled = !testing, onClick = onTryNow)
                 } else {
@@ -1947,6 +1951,14 @@ fun MacroTile(
                         description = runDescription, onClick = onTest)
                 }
                 TileAction("編集", Modifier.weight(1f), description = "「${macro.name}」を編集", onClick = onEdit)
+            }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                TextButton(onClick = onHistory, modifier = Modifier.semantics { contentDescription = "「${macro.name}」の実行履歴" }) {
+                    Text("実行履歴", color = Palette.Link)
+                }
+                if (macro.actions.any { it.type == ActionType.MEMO_SAVE }) {
+                    TextButton(onClick = onMemos) { Text("メモを見る", color = Palette.Link) }
+                }
             }
         }
     }

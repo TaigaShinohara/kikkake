@@ -39,10 +39,10 @@ class WizardState {
             editingId = m.id
             trigger = m.trigger.name
             param = m.triggerParam.ifBlank { if (m.trigger == TriggerType.TIME) "22:00" else "" }
-            actions = m.actions
+            actions = if (m.isLegacyReadingMode) listOf(ActionItem(ActionType.SCREEN_KEEP, "reading")) else m.actions
             constraintParam = m.constraintParam
             constraint = m.constraintType.name
-            name = m.name
+            name = if (m.autoNamed) "" else m.name
         } else {
             editingId = -1L
             trigger = TriggerType.TIME.name
@@ -70,17 +70,33 @@ class WizardState {
     }
 
     // 入力から自動化を組み立てる。編集中に元の自動化が消えていたときは、落ちずに新規として扱う
-    fun toDraft(macros: List<Macro>): Macro {
+    fun toDraft(macros: List<Macro>, apps: List<AppEntry> = emptyList()): Macro {
         val t = TriggerType.valueOf(trigger)
         val items = actions
-        val nm = name.ifBlank { Logic.autoName(t, items) }
         val constraintType = ConstraintType.valueOf(constraint)
         val current = if (editingId > 0) macros.firstOrNull { it.id == editingId } else null
-        return if (current != null) {
-            current.copy(name = nm, trigger = t, triggerParam = param, actions = items, constraintType = constraintType, constraintParam = constraintParam)
-        } else {
-            Macro(id = System.currentTimeMillis(), name = nm, trigger = t, triggerParam = param, actions = items, constraintType = constraintType, constraintParam = constraintParam, enabled = true)
-        }
+        val draft = (current ?: Macro(System.currentTimeMillis(), "", t, enabled = true)).copy(
+            name = name, trigger = t, triggerParam = param, actions = items,
+            constraintType = constraintType, constraintParam = constraintParam,
+            templateName = current?.let { source ->
+                source.targetTemplate ?: Templates.firstOrNull(source::fromTemplate)?.macroName
+            }, autoNamed = name.isBlank()
+        )
+        if (name.isNotBlank()) return draft
+        val base = Logic.autoName(draft, apps)
+        val used = macros.filterNot { it.id == editingId }.mapTo(mutableSetOf()) { it.name.trim() }
+        var candidate = base
+        var suffix = 2
+        while (candidate in used) candidate = "$base（${suffix++}）"
+        return draft.copy(name = candidate)
+    }
+
+    fun duplicateNameWarning(macros: List<Macro>, apps: List<AppEntry> = emptyList()): String? {
+        if (name.isBlank()) return null
+        val other = macros.firstOrNull { it.id != editingId && it.name.trim() == name.trim() } ?: return null
+        val (trigger, action) = Logic.tileSummaryParts(other, apps)
+        val summary = listOfNotNull(trigger, action).joinToString(" → ")
+        return "同じ名前の自動化があります（$summary）。区別しやすい名前に変えるか、空欄で自動命名できます。"
     }
 
     companion object {
@@ -106,15 +122,23 @@ class WizardState {
 val MacroSaver = listSaver<Macro?, String>(
     save = { m ->
         if (m == null) emptyList()
-        else listOf(m.id.toString(), m.name, m.trigger.name, m.triggerParam, m.constraintType.name, m.constraintParam, m.enabled.toString(), m.lastRunAt.toString()) +
+        else listOf("v3", m.id.toString(), m.name, m.trigger.name, m.triggerParam, m.constraintType.name, m.constraintParam, m.enabled.toString(), m.lastRunAt.toString(), m.templateName.orEmpty(), m.autoNamed.toString(), m.revision.toString()) +
             m.actions.flatMap { listOf(it.type.name, it.param) }
     },
-    restore = { l ->
-        if (l.size < 8) null
+    restore = { saved ->
+        // 旧形式の先頭は数値ID。更新前に開いた確認ダイアログも復元する。
+        val hasRevision = saved.firstOrNull() == "v3"
+        val versioned = hasRevision || saved.firstOrNull() == "v2"
+        val l = if (versioned) saved.drop(1) else saved
+        val actionStart = if (hasRevision) 11 else if (versioned) 10 else 8
+        if (l.size < actionStart) null
         else runCatching {
             Macro(
                 id = l[0].toLong(), name = l[1], trigger = TriggerType.valueOf(l[2]), triggerParam = l[3],
-                actions = l.drop(8).chunked(2).map { ActionItem(ActionType.valueOf(it[0]), it[1]) },
+                templateName = if (versioned) l[8].ifBlank { null } else null,
+                autoNamed = versioned && l[9].toBoolean(),
+                revision = if (hasRevision) l[10].toLong() else 0,
+                actions = l.drop(actionStart).chunked(2).map { ActionItem(ActionType.valueOf(it[0]), it[1]) },
                 constraintType = ConstraintType.valueOf(l[4]), constraintParam = l[5], enabled = l[6].toBoolean(), lastRunAt = l[7].toLong()
             )
         }.getOrNull()
