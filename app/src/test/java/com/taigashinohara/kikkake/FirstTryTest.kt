@@ -8,6 +8,7 @@ import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.padding
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -110,6 +111,20 @@ class FirstTryTest {
         assertFalse(vibrated)
     }
 
+    @Test fun voiceSaysTheVolumeIsZeroBeforeWaiting() {
+        val audio = app.getSystemService(android.media.AudioManager::class.java)
+        audio.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, 0, 0)
+        launch()
+        rule.onNodeWithText("メディア音量が0です。", substring = true).assertDoesNotExist()
+        tap("声で話す")
+        rule.onNodeWithText("メディア音量が0です。", substring = true).assertIsDisplayed()
+        shot("try_muted")
+        audio.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, 5, 0)
+        app.sendBroadcast(Intent("android.media.VOLUME_CHANGED_ACTION"))
+        shadowOf(android.os.Looper.getMainLooper()).idle(); settle()
+        rule.onNodeWithText("メディア音量が0です。", substring = true).assertDoesNotExist()
+    }
+
     @Test fun outcomeNeverCallsAFailureASuccess() {
         val failed = tryOutcome("10秒たった", ActionType.SPEAK, gated = false, passed = true, failure = "声を出せません")
         assertEquals(TryResult.FAILED, failed.result)
@@ -207,5 +222,28 @@ class FirstTryTest {
         settle(); pass(2_000)
         rule.onNodeWithText("あと8秒").assertIsDisplayed()
         shot("try_large_type")
+    }
+}
+
+// 実機（アニメーション0.5倍）で、振動が玉より遅れたことの再発防止
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], qualifiers = "w411dp-h891dp")
+@OptIn(ExperimentalTestApi::class)
+class FastMotionTest {
+    @get:Rule val rule = createAndroidComposeRule<ComponentActivity>(object : MotionDurationScale { override val scaleFactor = .5f })
+
+    @Test fun phoneMovesWhenTheMarbleHits() {
+        val vibrator = shadowOf(ApplicationProvider.getApplicationContext<Context>().getSystemService(Vibrator::class.java))
+        rule.mainClock.autoAdvance = false
+        rule.setContent { KikkakeTestTheme { FirstTry() } }
+        rule.mainClock.advanceTimeByFrame()
+        rule.onNodeWithText("仕掛ける").performClick()
+        fun waitUntil(ready: () -> Boolean): Long {
+            repeat(1_000) { if (ready()) return rule.mainClock.currentTime; rule.mainClock.advanceTimeByFrame(); rule.waitForIdle() }
+            error("動かなかった")
+        }
+        val rolled = waitUntil { rule.onAllNodesWithText("きた！").fetchSemanticsNodes().isNotEmpty() }
+        val moved = waitUntil { vibrator.pattern != null }
+        assertEquals((ROLL / 2).toDouble(), (moved - rolled).toDouble(), 50.0)
     }
 }

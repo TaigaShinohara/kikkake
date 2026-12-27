@@ -61,18 +61,18 @@ internal fun FlowStrip(trigger: FlowWord, gate: FlowWord?, actions: List<FlowWor
     @Composable
     fun step(word: FlowWord, lit: Boolean, ink: Color, paper: Color) =
         FeedChip(word.text, if (lit) ink else paper, if (lit) Palette.OnSolid else ink, word.part)
+    // 矢印は次の言葉とひとまとまりで折り返す。行末に矢印だけを残さない
     @Composable
-    fun arrow() = Text("→", Modifier.padding(top = 5.dp), color = Palette.InkSoft, fontSize = 13.sp)
+    fun next(word: FlowWord, lit: Boolean, ink: Color, paper: Color) = Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text("→", Modifier.padding(top = 5.dp), color = Palette.InkSoft, fontSize = 13.sp)
+        step(word, lit, ink, paper)
+    }
     FlowRow(modifier, horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         step(trigger, stage == 0, Palette.Pine, Palette.PineBg)
-        if (gate != null) {
-            arrow()
-            step(gate, stage == 1, Palette.Brick, Palette.BrickBg)
-        }
+        if (gate != null) next(gate, stage == 1, Palette.Brick, Palette.BrickBg)
         actions.forEachIndexed { index, action ->
-            arrow()
             // 絵に描く台数より後ろの動作は、最後の装置と一緒に光らせる
-            step(action, stage - 2 == index.coerceAtMost(DISPLAY_PARTS - 1), Palette.Amber, Palette.AmberBg)
+            next(action, stage - 2 == index.coerceAtMost(DISPLAY_PARTS - 1), Palette.Amber, Palette.AmberBg)
         }
     }
 }

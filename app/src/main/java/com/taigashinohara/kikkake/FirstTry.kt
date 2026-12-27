@@ -17,6 +17,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
@@ -30,11 +31,21 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import java.util.Locale
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
 
 internal const val TRY_SECONDS = 10
+
+// 音量が変わった合図。公開定数はないが、値は音量の設定から読み直す
+private const val VOLUME_CHANGED = "android.media.VOLUME_CHANGED_ACTION"
+
+private fun Context.mediaMuted() =
+    getSystemService(AudioManager::class.java)?.getStreamVolume(AudioManager.STREAM_MUSIC) == 0
+
+// 端末の「アニメーションの長さ」を変えていても、玉が当たる瞬間と端末の動きをそろえる
+internal fun Int.scaledBy(factor: Float): Long = (this * factor).toLong()
 
 internal enum class TryPhase { CHOOSE, WAITING, ROLLING, RESULT }
 internal enum class TryResult { WORKED, STOPPED, FAILED }
@@ -63,6 +74,7 @@ internal fun FirstTry(onNext: (() -> Unit)? = null) {
     var voice by rememberSaveable { mutableStateOf(false) }
     var gate by rememberSaveable { mutableStateOf(false) }
     var plugged by remember { mutableStateOf(Engine.isCharging(context)) }
+    var muted by remember { mutableStateOf(context.mediaMuted()) }
     var waitForPlug by remember { mutableStateOf(true) }
     var phase by remember { mutableStateOf(TryPhase.CHOOSE) }
     var left by remember { mutableIntStateOf(TRY_SECONDS) }
@@ -73,17 +85,20 @@ internal fun FirstTry(onNext: (() -> Unit)? = null) {
 
     DisposableEffect(context) {
         val receiver = object : BroadcastReceiver() {
-            override fun onReceive(context: Context, intent: Intent) { plugged = intent.action == Intent.ACTION_POWER_CONNECTED }
+            override fun onReceive(context: Context, intent: Intent) {
+                if (intent.action == VOLUME_CHANGED) muted = context.mediaMuted()
+                else plugged = intent.action == Intent.ACTION_POWER_CONNECTED
+            }
         }
         ContextCompat.registerReceiver(context, receiver, IntentFilter().apply {
-            addAction(Intent.ACTION_POWER_CONNECTED); addAction(Intent.ACTION_POWER_DISCONNECTED)
+            addAction(Intent.ACTION_POWER_CONNECTED); addAction(Intent.ACTION_POWER_DISCONNECTED); addAction(VOLUME_CHANGED)
         }, ContextCompat.RECEIVER_NOT_EXPORTED)
         onDispose { context.unregisterReceiver(receiver) }
     }
     val owner = LocalLifecycleOwner.current
     DisposableEffect(owner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) plugged = Engine.isCharging(context)
+            if (event == Lifecycle.Event.ON_RESUME) { plugged = Engine.isCharging(context); muted = context.mediaMuted() }
             if (event == Lifecycle.Event.ON_PAUSE && (phase == TryPhase.WAITING || phase == TryPhase.ROLLING)) phase = TryPhase.CHOOSE
         }
         owner.lifecycle.addObserver(observer)
@@ -110,12 +125,13 @@ internal fun FirstTry(onNext: (() -> Unit)? = null) {
         try {
             if (cable) snapshotFlow { plugged }.first { it == waitForPlug }
             else for (second in TRY_SECONDS downTo 1) { left = second; delay(1_000) }
+            val motion = currentCoroutineContext()[MotionDurationScale]?.scaleFactor ?: 1f
             val passed = !gate || Engine.isCharging(context)
             stopped = !passed
             phase = TryPhase.ROLLING
             pulse++
             // 玉が装置に当たる瞬間に、端末も動かす
-            delay(ROLL.toLong())
+            delay(ROLL.scaledBy(motion))
             val cause = if (!cable) "${TRY_SECONDS}秒たった" else if (waitForPlug) "ケーブルを挿した" else "ケーブルを抜いた"
             val failure = when {
                 !passed -> null
@@ -123,7 +139,7 @@ internal fun FirstTry(onNext: (() -> Unit)? = null) {
                 Engine.vibrate(context) -> null
                 else -> "この端末では振動を出せません。「声で話す」でも試せます。"
             }
-            delay((cycleMs(1) - ROLL).toLong())
+            delay((cycleMs(1) - ROLL).scaledBy(motion))
             outcome = tryOutcome(cause, action, gate, passed, failure)
             phase = TryPhase.RESULT
         } finally { speaker?.close() }
@@ -160,6 +176,8 @@ internal fun FirstTry(onNext: (() -> Unit)? = null) {
                         Chip("ふるえる", !voice, Palette.Amber, onClick = { voice = false }, horizontal = 12.dp, fontSize = 14.sp, part = Part.VIBRATE)
                         Chip("声で話す", voice, Palette.Amber, onClick = { voice = true }, horizontal = 12.dp, fontSize = 14.sp, part = Part.VOICE)
                     }
+                    if (voice && muted) Text("メディア音量が0です。上げると聞こえます。", color = Palette.Brick,
+                        fontWeight = FontWeight.Bold, fontSize = 14.sp, lineHeight = 21.sp)
                     PrimaryButton("仕掛ける", Modifier.fillMaxWidth()) { start() }
                 }
                 TryPhase.WAITING, TryPhase.ROLLING -> {
@@ -209,7 +227,7 @@ internal fun FirstTry(onNext: (() -> Unit)? = null) {
 private fun TryChoices(label: String, content: @Composable () -> Unit) {
     Column {
         Text(label, color = Palette.InkSoft, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.Center) { content() }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) { content() }
     }
 }
 
@@ -220,8 +238,7 @@ private class TryVoice(private val context: Context) {
 
     // 話し終えたら null、話せなければ理由
     suspend fun say(text: String): String? {
-        val audio = context.getSystemService(AudioManager::class.java)
-        if (audio?.getStreamVolume(AudioManager.STREAM_MUSIC) == 0) return "メディア音量が0なので聞こえません。音量を上げると試せます。"
+        if (context.mediaMuted()) return "メディア音量が0なので聞こえません。音量を上げると試せます。"
         val unavailable = "この端末では声を出せませんでした。「ふるえる」でも試せます。"
         if (withTimeoutOrNull(3_000) { ready.await() } != true) return unavailable
         tts.language = Locale.JAPAN
