@@ -9,7 +9,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -19,7 +18,7 @@ import kotlinx.coroutines.withContext
 @Composable
 fun ShortcutDraftCard(ai: OnDeviceAi, apps: List<AppEntry>?, onDraft: (ShortcutDraft) -> Unit) {
     var status by remember(ai) { mutableStateOf(ai.cachedStatus()) }
-    LaunchedEffect(ai) { if (status == null) status = withContext(Dispatchers.IO) { ai.status() } }
+    LaunchedEffect(ai) { if (status == null) status = withContext(ioDispatcher) { ai.status() } }
     var request by rememberSaveable { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
@@ -51,7 +50,7 @@ fun ShortcutDraftCard(ai: OnDeviceAi, apps: List<AppEntry>?, onDraft: (ShortcutD
                 val asked = request
                 val installed = apps.orEmpty()
                 scope.launch {
-                    val answer = withContext(Dispatchers.IO) { ai.generate(ShortcutAi.prompt(asked)) }
+                    val answer = withContext(ioDispatcher) { ai.generate(ShortcutAi.prompt(asked)) }
                     busy = false
                     when (val result = answer?.let { ShortcutAi.parse(it, asked, installed) }) {
                         null -> message = "端末AIが答えられませんでした。少し待つか、下から選んでください"

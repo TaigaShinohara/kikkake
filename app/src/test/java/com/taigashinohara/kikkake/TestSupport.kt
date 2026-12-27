@@ -70,3 +70,10 @@ fun WizardStepForTest(step: Int, triggerName: String, param: String, constraintN
         onSave = {}
     )
 }
+
+// テスト用の画面は、IO から戻った続きを IO のスレッドのまま動かす。そのとき画面の更新がまれに失われ、
+// 「読み込み中…」のまま時間切れになる（負荷をかけて104回中6回。同じスレッドで動かすと400回中0回）。
+class SameThreadIo : org.junit.rules.ExternalResource() {
+    override fun before() { ioDispatcher = kotlinx.coroutines.Dispatchers.Unconfined }
+    override fun after() { ioDispatcher = kotlinx.coroutines.Dispatchers.IO }
+}

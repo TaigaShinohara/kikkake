@@ -31,6 +31,7 @@ import org.robolectric.shadows.ShadowToast
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class PermFlowScreenTest {
 
+    @get:Rule val io = SameThreadIo()
     @get:Rule
     val rule = createAndroidComposeRule<ComponentActivity>()
 

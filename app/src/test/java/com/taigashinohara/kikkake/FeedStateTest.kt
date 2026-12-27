@@ -33,6 +33,7 @@ import org.robolectric.annotation.GraphicsMode
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class FeedStateTest {
 
+    @get:Rule val io = SameThreadIo()
     @get:Rule
     val rule = createAndroidComposeRule<ComponentActivity>()
 
@@ -117,7 +118,7 @@ class FeedStateTest {
         rule.onNodeWithText("夜に音が鳴って困る").performScrollTo().performClick()
         rule.onNodeWithText("06:00").performScrollTo().performClick()
         rule.onNodeWithText("夜の静かモードをオンで追加").performScrollTo().assertIsDisplayed()
-        rule.onNodeWithText("短い振動を試す").performScrollTo().assertIsDisplayed()
+        rule.onNodeWithText("仕掛ける").performScrollTo().assertIsDisplayed()
         rule.onNodeWithText("ほかの例を見る").performScrollTo().performClick()
         rule.onAllNodesWithText("見本を動かす", substring = true)[0].performScrollTo().performClick()
         rule.onNodeWithText("5分待つ").performScrollTo().assertIsDisplayed()
