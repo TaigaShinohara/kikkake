@@ -31,6 +31,7 @@ import org.robolectric.annotation.GraphicsMode
 @Config(sdk = [35], qualifiers = "w411dp-h891dp")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class FirstTryTest {
+    @get:Rule val io = SameThreadIo()
     @get:Rule val rule = createAndroidComposeRule<ComponentActivity>()
     private val app: android.app.Application get() = ApplicationProvider.getApplicationContext()
     private val vibrated get() = shadowOf(app.getSystemService(Vibrator::class.java)).pattern != null
@@ -234,6 +235,7 @@ class FirstTryTest {
 @OptIn(ExperimentalTestApi::class)
 class MotionScaleTest {
     private var scale = .5f
+    @get:Rule val io = SameThreadIo()
     @get:Rule val rule = createAndroidComposeRule<ComponentActivity>(object : MotionDurationScale { override val scaleFactor get() = scale })
 
     @Test fun fasterAnimationsStayInStep() = hitsAfter(ROLL / 2)

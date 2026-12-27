@@ -327,7 +327,7 @@ fun rememberApps(): List<AppEntry>? {
     val context = LocalContext.current
     var apps by remember(context) { mutableStateOf<List<AppEntry>?>(null) }
     LaunchedEffect(context) {
-        apps = withContext(Dispatchers.IO) { loadInstalledApps(context) }
+        apps = withContext(ioDispatcher) { loadInstalledApps(context) }
     }
     return apps
 }
@@ -445,14 +445,14 @@ private fun AiSettingsDialog(stateStore: StateStore, onChanged: (ApiKeyStatus) -
     var saving by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
-    LaunchedEffect(stateStore) { status = withContext(Dispatchers.IO) { stateStore.aiApiKeyStatus() } }
+    LaunchedEffect(stateStore) { status = withContext(ioDispatcher) { stateStore.aiApiKeyStatus() } }
     fun write(key: String, failure: String) {
         saving = true; error = null
         scope.launch {
-            val ok = withContext(Dispatchers.IO) { runCatching { stateStore.aiApiKey = key }.isSuccess }
+            val ok = withContext(ioDispatcher) { runCatching { stateStore.aiApiKey = key }.isSuccess }
             saving = false
             if (ok) {
-                val next = withContext(Dispatchers.IO) { stateStore.aiApiKeyStatus() }
+                val next = withContext(ioDispatcher) { stateStore.aiApiKeyStatus() }
                 status = next
                 onChanged(next)
             } else error = failure
@@ -676,7 +676,7 @@ private fun KikkakeScreens(snackbarHost: SnackbarHostState) {
 
     fun restoreSettings(id: Long) {
         scope.launch {
-            val message = withContext(Dispatchers.IO) { undo.restoreOwner(id) }
+            val message = withContext(ioDispatcher) { undo.restoreOwner(id) }
             snackbarHost.showSnackbar(message)
         }
     }
@@ -709,7 +709,7 @@ private fun KikkakeScreens(snackbarHost: SnackbarHostState) {
         // 声で知らせる等の完了待ちがあるため、テストはアプリ寿命のスコープで実行する（回転・画面遷移で止めない）。
         // 実行中の二度押しは TestRuns が受け付けない
         val appContext = context.applicationContext
-        if (TestRuns.start(m.id) { withContext(Dispatchers.IO) { Engine.executeTest(appContext, m).message } }) {
+        if (TestRuns.start(m.id) { withContext(ioDispatcher) { Engine.executeTest(appContext, m).message } }) {
             if (tryNowId == m.id) tryNowId = -1L
             pulses[m.id] = (pulses[m.id] ?: 0L) + 1L
         }
@@ -935,7 +935,7 @@ private fun KikkakeScreens(snackbarHost: SnackbarHostState) {
     // 「今日のおすすめ」のカレンダー読み取り。2回断られて窓が出なくなっても、設定画面から許可へ進める
     val askCalendarRead = rememberPermissionRequester("calendar_read") { resumeTick++ }
     if (screen == "customize") {
-        LaunchedEffect(stateStore) { aiKeyStatus = withContext(Dispatchers.IO) { stateStore.aiApiKeyStatus() } }
+        LaunchedEffect(stateStore) { aiKeyStatus = withContext(ioDispatcher) { stateStore.aiApiKeyStatus() } }
         BackHandler { screen = "home" }
         CustomizeScreen(
             stateStore = stateStore,
@@ -1172,7 +1172,7 @@ private fun OnDeviceAiCard(store: StateStore) {
                     if (busy || preparing) return@TapTarget
                     busy = true; message = null
                     scope.launch {
-                        val st = withContext(Dispatchers.IO) { newAi().use { it.status(force = true) } }
+                        val st = withContext(ioDispatcher) { newAi().use { it.status(force = true) } }
                         statusName = store.onDeviceAiStatus.ifBlank { st.name }
                         if (st == OnDeviceStatus.CHECK_FAILED) statusName = "CHECK_FAILED"
                         errorDetail = store.onDeviceAiError
@@ -1196,7 +1196,7 @@ private fun OnDeviceAiCard(store: StateStore) {
                     if (busy || preparing) return@TapTarget
                     busy = true; message = null
                     scope.launch {
-                        val answer = withContext(Dispatchers.IO) { newAi().use { it.verifyGeneration() } }
+                        val answer = withContext(ioDispatcher) { newAi().use { it.verifyGeneration() } }
                         statusName = store.onDeviceAiStatus
                         errorDetail = store.onDeviceAiError
                         message = if (answer != null) "生成できました：$answer" else "生成できませんでした"
@@ -1323,7 +1323,7 @@ fun rememberDayFeed(enabled: Boolean, macros: List<Macro>, refreshKey: Int): Day
             val dayStart = date.atStartOfDay(now.zone).toInstant().toEpochMilli()
             val dayEnd = date.plusDays(1).atStartOfDay(now.zone).toInstant().toEpochMilli()
             val evening = date.atTime(18, 0).atZone(now.zone).toInstant().toEpochMilli()
-            state = withContext(Dispatchers.IO) {
+            state = withContext(ioDispatcher) {
                 val events = Engine.readDayEvents(context, dayStart, dayEnd)
                 val face = if (events != null) DayLogic.faceFor(events, dayStart, dayEnd, evening)
                     else DayLogic.fallbackFace(now.dayOfWeek.value % 7 + 1, now.hour)

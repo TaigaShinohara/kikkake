@@ -38,6 +38,7 @@ import org.robolectric.annotation.GraphicsMode
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class ScreenFlowTest {
 
+    @get:Rule val io = SameThreadIo()
     @get:Rule
     val rule = createAndroidComposeRule<ComponentActivity>()
 

@@ -33,6 +33,7 @@ import org.robolectric.annotation.GraphicsMode
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class FeedStateTest {
 
+    @get:Rule val io = SameThreadIo()
     @get:Rule
     val rule = createAndroidComposeRule<ComponentActivity>()
 

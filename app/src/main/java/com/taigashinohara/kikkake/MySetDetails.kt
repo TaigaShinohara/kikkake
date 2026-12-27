@@ -24,6 +24,7 @@ import java.time.LocalDate
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -63,6 +64,9 @@ private fun dayText(day: LocalDate, today: LocalDate): String = when (day) {
     today.minusDays(1) -> "昨日"
     else -> day.format(DateTimeFormatter.ofPattern("M/d(E)", Locale.JAPAN))
 }
+
+// 画面が待つ読み書きの実行先。画面のテストだけが、同じスレッドで動かすように差し替える
+internal var ioDispatcher: CoroutineDispatcher = Dispatchers.IO
 
 // 画面に出す「今日・明日」の基準。画面の照合テストだけが固定の時刻に差し替える
 internal var currentTime: () -> ZonedDateTime = { ZonedDateTime.now() }
@@ -167,7 +171,7 @@ internal fun MemoDialog(onClose: () -> Unit) {
     val context = LocalContext.current
     var body by remember(context) { mutableStateOf("読み込み中…") }
     LaunchedEffect(context) {
-        body = withContext(Dispatchers.IO) {
+        body = withContext(ioDispatcher) {
             try {
                 MemoLog.recent(context).joinToString("\n\n").ifBlank { "保存されたメモはありません。" }
             } catch (_: Exception) { "メモを読み込めませんでした。端末のストレージを確認してください。" }
