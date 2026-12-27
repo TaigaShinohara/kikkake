@@ -400,7 +400,7 @@ object Logic {
         ActionType.SPEAK -> "声"
         ActionType.RING -> "音"
         ActionType.VIBRATE -> "振動"
-        ActionType.SILENT -> if (item.param.isBlank()) "マナー" else "マナー（${item.param}に戻す）"
+        ActionType.SILENT -> if (item.param.isBlank()) "着信音を消す" else "着信音を消す（${item.param}に戻す）"
         ActionType.SILENT_OFF -> "マナー解除"
         ActionType.DND_ON -> "おやすみ"
         ActionType.DND_OFF -> "おやすみ解除"

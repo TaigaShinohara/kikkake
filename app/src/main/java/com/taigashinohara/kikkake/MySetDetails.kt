@@ -19,6 +19,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -50,6 +55,44 @@ internal fun Macro.manualPreview(): String {
     )
     return "今すぐ実行で" + effects.joinToString(" → ").ifEmpty { "実行できる動作はありません" } +
         if (skip.isEmpty()) "" else "（${skip.joinToString("・")}）"
+}
+
+private fun dayText(day: LocalDate, today: LocalDate): String = when (day) {
+    today -> "今日"
+    today.plusDays(1) -> "明日"
+    today.minusDays(1) -> "昨日"
+    else -> day.format(DateTimeFormatter.ofPattern("M/d(E)", Locale.JAPAN))
+}
+
+// 画面に出す「今日・明日」の基準。画面の照合テストだけが固定の時刻に差し替える
+internal var currentTime: () -> ZonedDateTime = { ZonedDateTime.now() }
+
+private val clock = DateTimeFormatter.ofPattern("H:mm", Locale.JAPAN)
+
+// 任せた後に「次はいつか」がわかる一文。時刻以外は、きっかけを待っていることだけを伝える
+internal fun readyText(macro: Macro, now: ZonedDateTime = currentTime(), exact: Boolean = true): String {
+    val next = Engine.nextRun(macro, now) ?: return "きっかけを待っています。"
+    val condition = when (macro.constraintType) {
+        ConstraintType.NONE, ConstraintType.WEEKDAY, ConstraintType.NIGHT -> ""
+        else -> "条件に合えば、"
+    }
+    // 正確なアラームの許可がない時は、時刻を言い切らない
+    return "${condition}次は${dayText(next.toLocalDate(), now.toLocalDate())} ${next.format(clock)}${if (exact) "に" else "ごろ"}動きます。"
+}
+
+// カードに出す前回の結果。自動で動いたのか、自分で押したのかを混ぜない
+internal fun RunEntry.sentence(now: ZonedDateTime = currentTime()): String {
+    val at = Instant.ofEpochMilli(time).atZone(now.zone)
+    val time = "${dayText(at.toLocalDate(), now.toLocalDate())} ${at.format(clock)}"
+    val how = if (manual == true) "手動で" else if (manual == false) "自動で" else ""
+    return when (status) {
+        "ok" -> "${time}に${how}動きました。"
+        "ready" -> "${time}に${how}動きました。通知から続けられます。"
+        "wait" -> "${time}に${how}始まり、待っています。"
+        "partial" -> "${time}に${how}一部だけ動きました。$detail"
+        "skip" -> "${time}は見送りました。$detail"
+        else -> "${time}は動きませんでした。$detail"
+    }
 }
 
 internal fun Macro.batteryHint(level: Int): String? {
@@ -98,11 +141,7 @@ internal fun ReadyState(macro: Macro, missing: Set<String>, battery: Int, onReso
         }
         Text(message.joinToString(" "), color = Palette.Amber, fontSize = 14.sp, lineHeight = 21.sp, fontWeight = FontWeight.Bold)
         PrimaryButton(if (required == setOf("monitor")) "見守りを開始" else "必要な設定を開く", Modifier.fillMaxWidth(), onClick = onResolve)
-    } else macro.batteryHint(battery)?.let {
-        Text(it, color = Palette.InkSoft, fontSize = 13.sp, lineHeight = 20.sp)
-    }
-    if ("exact" in missing) Text("正確なアラームは任意です。時刻がずれることがあります。", color = Palette.InkSoft,
-        fontSize = 13.sp, lineHeight = 19.sp)
+    } else Text(macro.batteryHint(battery) ?: readyText(macro, exact = "exact" !in missing), color = Palette.Ink, fontSize = 14.sp, lineHeight = 21.sp, fontWeight = FontWeight.Bold)
 }
 
 @Composable

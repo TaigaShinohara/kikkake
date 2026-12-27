@@ -776,15 +776,7 @@ object Engine {
             }
         }
         ActionType.MEDIA_PLAY_PAUSE, ActionType.MEDIA_NEXT, ActionType.MUSIC_PLAY -> confirmMediaAction(context, item.type)
-        ActionType.VIBRATE -> {
-            val vibrator = if (Build.VERSION.SDK_INT >= 31) context.getSystemService(VibratorManager::class.java).defaultVibrator
-                else @Suppress("DEPRECATION") context.getSystemService(Vibrator::class.java)
-            if (!vibrator.hasVibrator()) StepResult.Failed("端末にバイブレーションがありません")
-            else {
-                vibrator.vibrate(VibrationEffect.createWaveform(longArrayOf(0, 300, 120, 300), -1))
-                StepResult.Done
-            }
-        }
+        ActionType.VIBRATE -> if (vibrate(context)) StepResult.Done else StepResult.Failed("端末にバイブレーションがありません")
         ActionType.FLASHLIGHT -> {
             val camera = context.getSystemService(CameraManager::class.java)
             val id = camera.cameraIdList.firstOrNull {
@@ -1082,6 +1074,15 @@ object Engine {
     }
 
     // TTSの初期化と発声の完了まで待ち、本当に声が出た時だけ true を返す（UX2-1）
+    // 自動化の振動。最初のお試しも、本番と同じ感触にするためここを使う
+    internal fun vibrate(context: Context): Boolean {
+        val vibrator = if (Build.VERSION.SDK_INT >= 31) context.getSystemService(VibratorManager::class.java).defaultVibrator
+            else @Suppress("DEPRECATION") context.getSystemService(Vibrator::class.java)
+        if (!vibrator.hasVibrator()) return false
+        vibrator.vibrate(VibrationEffect.createWaveform(longArrayOf(0, 300, 120, 300), -1))
+        return true
+    }
+
     private fun speakAloud(context: Context, text: String): Boolean {
         var tts: TextToSpeech? = null
         return try {
@@ -1157,17 +1158,7 @@ object Engine {
 
     fun scheduleAlarm(context: Context, macro: Macro) {
         if (!macro.enabled || !macro.trigger.isScheduled) return
-        val now = java.time.ZonedDateTime.now()
-        val time = when (macro.trigger) {
-            TriggerType.TIME -> {
-                val time = Logic.readTime(macro.triggerParam) ?: return
-                val days = Logic.timeDaysOf(macro.triggerParam)
-                (0L..7L).asSequence().map { now.toLocalDate().plusDays(it).atTime(time).atZone(now.zone) }
-                    .firstOrNull { it.isAfter(now) && (days == null || (it.dayOfWeek.value % 7 + 1) in days) }
-            }
-            TriggerType.SUN_EVENT -> nextSunEvent(now, macro.triggerParam)
-            else -> null
-        } ?: return
+        val time = nextScheduled(macro, java.time.ZonedDateTime.now()) ?: return
         cancelLegacyAlarm(context, macro.id)
         val alarmManager = context.getSystemService(AlarmManager::class.java)
         val intent = alarmIntent(context, macro.id).putExtra(EXTRA_SCHEDULE, macro.scheduleIdentity())
@@ -1181,6 +1172,21 @@ object Engine {
             alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pending)
         }
     }
+
+    private fun nextScheduled(macro: Macro, now: java.time.ZonedDateTime): java.time.ZonedDateTime? = when (macro.trigger) {
+        TriggerType.TIME -> Logic.readTime(macro.triggerParam)?.let { time ->
+            val days = Logic.timeDaysOf(macro.triggerParam)
+            (0L..7L).asSequence().map { now.toLocalDate().plusDays(it).atTime(time).atZone(now.zone) }
+                .firstOrNull { it.isAfter(now) && (days == null || (it.dayOfWeek.value % 7 + 1) in days) }
+        }
+        TriggerType.SUN_EVENT -> nextSunEvent(now, macro.triggerParam)
+        else -> null
+    }
+
+    // 画面に出す「次に動く時」。曜日や夜だけの条件で見送る回は飛ばす
+    internal fun nextRun(macro: Macro, now: java.time.ZonedDateTime = java.time.ZonedDateTime.now()): java.time.ZonedDateTime? =
+        generateSequence(nextScheduled(macro, now)) { nextScheduled(macro, it) }.take(8)
+            .firstOrNull { Logic.constraintOk(macro.constraintType, it.dayOfWeek.value % 7 + 1, it.hour) }
 
     private fun nextSunEvent(now: java.time.ZonedDateTime, param: String): java.time.ZonedDateTime? {
         val coordinates = param.substringAfter("@", "").split(",")

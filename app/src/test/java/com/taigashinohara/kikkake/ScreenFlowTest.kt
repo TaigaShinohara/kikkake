@@ -66,14 +66,16 @@ class ScreenFlowTest {
         rule.onNodeWithText("動画の休憩リマインダー").assertDoesNotExist()
         rule.onNodeWithText("つくったもの", substring = true).assertDoesNotExist()
         rule.onNodeWithText("夜の静かモードをオンで追加").assertDoesNotExist()
-        rule.onNodeWithText("見本を動かす", substring = true).performClick()
-        rule.onNodeWithText("翌朝に戻す時刻").assertIsDisplayed()
+        rule.onNodeWithText("見本を動かす", substring = true).assertDoesNotExist()
+        rule.onNodeWithText("夜に音が鳴って困る").performScrollTo().performClick()
+        rule.onNodeWithText("翌朝に戻す時刻").performScrollTo().assertIsDisplayed()
         rule.onNodeWithText("電池の減りが気になる").performScrollTo().performClick()
         rule.onNodeWithText("翌朝に戻す時刻").assertDoesNotExist()
         rule.onNodeWithText("電池残量が20%以下", substring = true).performScrollTo().assertIsDisplayed()
         rule.onNodeWithText("必要な設定", substring = true).performScrollTo().assertIsDisplayed()
-        rule.onNodeWithText("短い振動を試す").performScrollTo().performClick()
-        rule.waitForIdle()
+        rule.onNodeWithText("仕掛ける").performScrollTo().performClick()
+        rule.waitUntil(20_000) { rule.onAllNodesWithText("できた！").fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithText("10秒たったので、スマホがふるえました。").assertIsDisplayed()
         val ctx = ApplicationProvider.getApplicationContext<Context>()
         check(MacroStore(ctx).load().isEmpty() && !StateStore(ctx).trialDone)
         check(StateStore(ctx).recentRuns().isEmpty())
@@ -318,7 +320,9 @@ class ScreenFlowTest {
         audio.ringerMode = android.media.AudioManager.RINGER_MODE_VIBRATE
         MacroStore(app).save(listOf(macro))
         check(SettingUndo(app).change(macro, macro.actions.single(), true, java.time.LocalDateTime.of(2030, 5, 1, 23, 5)) == null)
-        rule.setContent { KikkakeTestTheme { KikkakeApp() } }
+        val before = currentTime
+        currentTime = { java.time.ZonedDateTime.parse("2030-05-01T23:05:00+09:00[Asia/Tokyo]") }
+        try { rule.setContent { KikkakeTestTheme { KikkakeApp() } }
         rule.onNodeWithText("つくったもの", substring = true).performClick()
         rule.onNodeWithText("要設定").assertDoesNotExist()
         rule.onNodeWithText("5/2 07:00に戻す", substring = true).assertIsDisplayed()
@@ -331,6 +335,7 @@ class ScreenFlowTest {
         }
         check(SettingUndo(app).entries().none { it.owner == macro.id })
         rule.onNodeWithText("今すぐ元に戻す").assertDoesNotExist()
+        } finally { currentTime = before }
     }
 
     @Test

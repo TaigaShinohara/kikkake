@@ -1080,6 +1080,7 @@ private fun KikkakeScreens(snackbarHost: SnackbarHostState) {
                     onHistory = { historyId = m.id }, onMemos = { showMemos = true },
                     undoLabel = undoEntries.filter { it.owner == m.id }.joinToString("・") { it.label },
                     onUndo = { restoreSettings(m.id) },
+                    last = remember(m.id, runLog) { stateStore.runsFor(m.id).firstOrNull() },
                     macro = m, compact = compact && macros.size >= 5, highlighted = m.id == highlightId,
                     justAdded = m.id == tryNowId,
                     testing = m.id in testsRunning, run = pulses[m.id] ?: 0L,
@@ -1534,7 +1535,7 @@ fun FeedCard(t: Template, index: Int, added: Boolean, onUse: () -> Unit, modifie
     var preview by remember(t.macroName) { mutableLongStateOf(0L) }
     Box(modifier.fillMaxWidth().panel(20, Palette.CardWhite)) {
         Column {
-            TemplatePreview(t, preview) {
+            TemplatePreview(t, preview, showFlow = isExpanded) {
                 preview++
                 if (!isExpanded) toggle()
             }
@@ -1570,17 +1571,6 @@ Box(Modifier.clip(RoundedCornerShape(15.dp)).background(if (bookmarked) Palette.
             if (isExpanded) {
                 // 紹介文は「仕組み」の側へ移した（v2.15.0）。畳んだ状態の主役は結果の一文だけにする
                 if (t.note.isNotBlank()) Text(t.note, color = Palette.InkSoft, fontSize = 14.sp, lineHeight = 22.sp, style = TextStyle(lineBreak = LineBreak(LineBreak.Strategy.HighQuality, LineBreak.Strictness.Normal, LineBreak.WordBreak.Phrase)))
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    FeedChip(t.previewTrigger(), Palette.PineBg, Palette.Pine, t.trigger.part)
-                    t.actions.forEach { a ->
-                        Text("→", color = Palette.InkSoft, fontSize = 13.sp, modifier = Modifier.padding(top = 5.dp))
-                        FeedChip(a.previewAction(), Palette.AmberBg, Palette.Amber, a.type.part)
-                    }
-                    if (t.constraintType != ConstraintType.NONE) {
-                        Text("＋", color = Palette.InkSoft, fontSize = 13.sp, modifier = Modifier.padding(top = 5.dp))
-                        FeedChip(t.constraintType.label, Palette.BrickBg, Palette.Brick, t.constraintType.part)
-                    }
-                }
             }
             if (recommended) Text("今日のおすすめ", color = Palette.Link, fontWeight = FontWeight.Bold, fontSize = 14.sp)
             if (added) {
@@ -1596,7 +1586,7 @@ Box(Modifier.clip(RoundedCornerShape(15.dp)).background(if (bookmarked) Palette.
                     Text("追加後に「編集」で${instruction}してください。", color = Palette.InkSoft, fontSize = 13.sp, lineHeight = 20.sp)
                 }
                 TemplateSetup(missingKeys)
-                PrimaryButton(if (t.needsPersonalization) "オフで追加" else "オンで追加", Modifier.fillMaxWidth(), onClick = onUse)
+                PrimaryButton(if (t.needsPersonalization) "オフで追加" else "オンで追加", Modifier.fillMaxWidth().padding(top = 6.dp), onClick = onUse)
             }
             }
         }
@@ -1688,8 +1678,7 @@ fun HelpScreen(onBack: () -> Unit) {
                 SlopeMark()
                 Text("使い方", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = Palette.Ink)
             }
-            Karakuri(TriggerType.BATTERY_RISES, "100%", listOf(ActionItem(ActionType.SPEAK)), ConstraintType.NONE)
-            Text("例の絵を押すと、保存も端末の操作もなしで見本が動きます。自分で作るときは「＋ つくる」から。", fontSize = 15.sp, color = Palette.InkSoft, lineHeight = 24.sp)
+            FirstTry()
             Column {
                 HelpStep("1", Palette.Pine, Palette.PineBg, "きっかけを選ぶ", "「22時になったら」「電池が減ったら」みたいな、始まりの合図。", helpTriggerExamples(), showLine = true)
                 HelpStep("2", Palette.Amber, Palette.AmberBg, "やることを選ぶ", "静かにする、通知する…。組み合わせもOK。", helpActionExamples(), showLine = true)
@@ -1785,34 +1774,41 @@ fun missingPermKeys(macros: List<Macro>, s: Engine.PermState): Set<String> {
     return keys
 }
 
+// 許可を頼む順。下の行の並びと同じ
+private val permOrder = listOf("monitor", "notif", "dnd", "write", "usage", "location", "location_always", "wifi", "location_service", "bt", "notiflisten", "calendar")
+
 // 足りない許可だけを行で出す（行き先で何をするかの一言つき、B-3）
 @Composable
-fun MissingPermRows(macros: List<Macro>, tick: Int, compact: Boolean = false, onStartMonitoring: () -> Unit = {}) {
+fun MissingPermRows(macros: List<Macro>, tick: Int, compact: Boolean = false, firstOnly: Boolean = false, onStartMonitoring: () -> Unit = {}) {
     val context = LocalContext.current
     val running by DeviceMonitorService.running.collectAsState()
     // 許可の窓から戻ったときも表示を読み直す（設定画面からの復帰は tick が増える）
     var localTick by remember { mutableIntStateOf(0) }
-    val keys = remember(tick, localTick, macros, running) { missingPermKeys(context, macros.filter { it.enabled }) }
+    val missing = remember(tick, localTick, macros, running) { missingPermKeys(context, macros.filter { it.enabled }) }
+    // 断った許可で止まらないよう、一度開いたものは後ろへ回す。画面へ戻った時に次を選び直す
+    val tried = remember { mutableSetOf<String>() }
+    // 案内では1つ済むごとに次を出す。任意の設定は混ぜない
+    val keys = remember(missing, tick, localTick, firstOnly) { if (firstOnly) permOrder.filter { it in missing }.let { rest -> rest.firstOrNull { it !in tried } ?: rest.firstOrNull() }.let(::setOfNotNull) else missing }
     val refresh: (Boolean) -> Unit = { localTick++ }
     // 実行時の許可は窓で求め、恒久拒否のときだけ設定画面へ（PermNav）。設定画面しか無いものは安全に開く
     val askNotif = rememberPermissionRequester("notif", refresh)
     val askLocation = rememberPermissionRequester("location", refresh)
     val askCalendar = rememberPermissionRequester("calendar", refresh)
     val askBt = rememberPermissionRequester("bt", refresh)
-    fun open(key: String) { PermNav.openSettingsFor(context, key) }
+    fun open(key: String) { tried += key; PermNav.openSettingsFor(context, key) }
     if ("monitor" in keys) PermRow("画面を閉じても見守る", "充電・つながり・電池・アプリの開閉・場所を、画面を閉じていても見る", "オンにすると通知が出ます", compact = compact, onClick = onStartMonitoring)
-    if ("notif" in keys) PermRow("通知", "実行結果や画面を開く案内に必要", "出てきた窓か開いた画面で「通知」を許可してね", compact = compact) { askNotif() }
+    if ("notif" in keys) PermRow("通知", "実行結果や画面を開く案内に必要", "出てきた窓か開いた画面で「通知」を許可してね", compact = compact) { tried += "notif"; askNotif() }
     if ("dnd" in keys) PermRow("マナーモードの許可", "着信音の変更に必要", "開いた一覧で『きっかけ』を選んでオンにしてね", compact = compact) { open("dnd") }
     if ("write" in keys) PermRow("システム設定の変更", "明るさ、回転、消灯時間の変更に必要", "開いた画面でスイッチをオンにしてね", compact = compact) { open("write") }
     if ("exact" in keys) PermRow("正確なアラーム（任意）", "許可がなくても動きますが、時刻がずれることがあります", "時刻のずれを減らしたい場合に許可", compact = compact) { open("exact") }
     if ("usage" in keys) PermRow("使用状況へのアクセス", "アプリの開閉を検出するために必要", "開いた一覧で『きっかけ』を選んで許可してね", compact = compact) { open("usage") }
-    if ("location" in keys) PermRow("位置情報", "場所・天気・日の出や日の入りに必要", "「正確な位置情報」を許可してね", compact = compact) { askLocation() }
+    if ("location" in keys) PermRow("位置情報", "場所・天気・日の出や日の入りに必要", "「正確な位置情報」を許可してね", compact = compact) { tried += "location"; askLocation() }
     if ("location_always" in keys) PermRow("位置情報を常に許可", "アプリを閉じたあとも「家に着いたら」（場所・Wi-Fi名）を見るために必要", "開いた画面で「権限」→「位置情報」→「常に許可」を選んでね", compact = compact) { open("location_always") }
     if ("wifi" in keys) PermRow("位置情報", "家のWi-Fi名を見分けるために必要。ないとWi-Fi名の自動化は動きません", "「正確な位置情報」を有効にしてください", compact = compact) { open("wifi") }
     if ("location_service" in keys) PermRow("端末の位置情報をオン", "オフのあいだはWi-Fi名が読めず、Wi-Fi名の自動化は動きません", "開いた画面で「位置情報を使用」をオンにしてね", compact = compact) { open("location_service") }
-    if ("bt" in keys) PermRow("Bluetooth", "「Bluetooth」きっかけに必要", "「近くのデバイス」を許可してね", compact = compact) { askBt() }
+    if ("bt" in keys) PermRow("Bluetooth", "「Bluetooth」きっかけに必要", "「近くのデバイス」を許可してね", compact = compact) { tried += "bt"; askBt() }
     if ("notiflisten" in keys) PermRow("通知へのアクセス", "「通知が来たら」に必要", "開いた一覧で『きっかけ』をオンにしてね", compact = compact) { open("notiflisten") }
-    if ("calendar" in keys) PermRow("カレンダー", "「予定を追加」に必要", "「カレンダー」を許可してね", compact = compact) { askCalendar() }
+    if ("calendar" in keys) PermRow("カレンダー", "「予定を追加」に必要", "「カレンダー」を許可してね", compact = compact) { tried += "calendar"; askCalendar() }
 }
 
 fun permGuideTitle(count: Int): String = when (count) {
@@ -1833,16 +1829,17 @@ fun PermGuideDialog(macro: Macro, tick: Int, onClose: () -> Unit, onStartMonitor
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 if (keys.isEmpty()) {
-                    Text("全部そろったよ。これで「${macro.name}」が動きます。", color = Palette.Ink, fontSize = 15.sp, lineHeight = 24.sp)
+                    Text("「${macro.name}」は、${readyText(macro, exact = "exact" !in missingPermKeys(context, listOf(macro)))}", color = Palette.Ink, fontSize = 15.sp, lineHeight = 24.sp)
                 } else {
-                    Text("「${macro.name}」の動作に使う設定です。", color = Palette.Ink, fontSize = 15.sp, lineHeight = 24.sp)
-                    Text("きっかけを検出できると、許可済みの動作だけでも実行されます。止めるには自動化をオフにしてください。", color = Palette.InkSoft, fontSize = 13.sp, lineHeight = 21.sp)
-                    MissingPermRows(listOf(macro.copy(enabled = true)), tick, onStartMonitoring = onStartMonitoring)
-                    Text("許可は、あとから「動かすための許可」でもできます。", color = Palette.InkSoft, fontSize = 13.sp, lineHeight = 21.sp)
+                    Text("「${macro.name}」を動かすための設定です。", color = Palette.Ink, fontSize = 15.sp, lineHeight = 24.sp)
+                    MissingPermRows(listOf(macro.copy(enabled = true)), tick, firstOnly = true, onStartMonitoring = onStartMonitoring)
+                    // 見守りがなければ何も起きない。それ以外が欠けた時だけ、一部が先に動くことを伝える
+                    if ("monitor" !in keys && macro.actions.size > 1) Text("途中でやめても、許可済みの動作は動きます。止めるにはオフにしてください。",
+                        color = Palette.InkSoft, fontSize = 13.sp, lineHeight = 21.sp)
                 }
             }
         },
-        confirmButton = { TextButton(onClick = onClose) { Text("閉じる", color = Palette.Pine) } }
+        confirmButton = { TextButton(onClick = onClose) { Text(if (keys.isEmpty()) "閉じる" else "あとで", color = Palette.Pine) } }
     )
 }
 
@@ -1896,7 +1893,7 @@ fun MacroTile(
     justAdded: Boolean = false, onTryNow: () -> Unit = {}, testing: Boolean = false, run: Long = 0L, compact: Boolean = false,
     missing: Set<String> = emptySet(), apps: List<AppEntry> = emptyList(), battery: Int = -1,
     onResolve: () -> Unit = {}, onHistory: () -> Unit = {}, onMemos: () -> Unit = {},
-    undoLabel: String = "", onUndo: () -> Unit = {}
+    undoLabel: String = "", onUndo: () -> Unit = {}, last: RunEntry? = null
 ) {
     val blocked = macro.enabled && ((missing - "exact").isNotEmpty() || macro.configurationError() != null)
     val paper by androidx.compose.animation.animateColorAsState(
@@ -1922,6 +1919,8 @@ fun MacroTile(
             val hasCondition = macro.constraintType != ConstraintType.NONE
             val hasWait = macro.actions.any { it.type == ActionType.WAIT }
             ReadyState(macro, missing, battery, onResolve, onEdit)
+            if (last != null) Text(last.sentence(), color = if (last.status in setOf("ok", "ready", "wait", "skip")) Palette.InkSoft else Palette.Amber,
+                fontSize = 13.sp, lineHeight = 19.sp)
             if (undoLabel.isNotEmpty()) UndoControl(undoLabel, onUndo)
             val runDescription = if (testing) "「${macro.name}」を実行中" else buildString {
                 append("「${macro.name}」を今すぐ実行")

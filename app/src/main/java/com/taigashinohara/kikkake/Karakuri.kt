@@ -20,7 +20,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
@@ -78,7 +81,7 @@ internal fun TriggerType.chargePercent(param: String): Int? =
         param.removeSuffix("%").toIntOrNull()?.coerceIn(0, 100) else null
 
 // 画面のリフレッシュレートに依存しない一巡。移動、打撃、次の玉の補充を分離する。
-private const val ROLL = 760
+internal const val ROLL = 760
 private const val RELAY = 155
 private const val STRIKE = 240
 private const val REFILL = 150
@@ -89,6 +92,14 @@ internal fun strokeAt(ms: Float, index: Int): Float {
     val elapsed = (ms - ROLL - index * RELAY) / STRIKE
     if (elapsed <= 0f || elapsed >= 1f) return 0f
     return (sin(PI * elapsed) * (1f - elapsed) * 1.65).toFloat()
+}
+
+// 玉がいまどこにいるか。絵の下の言葉を同じ順で光らせる（-1 静止、0 きっかけ、1 条件、2以降 やること）
+internal fun stageAt(ms: Float, blocked: Boolean, gated: Boolean, count: Int): Int = when {
+    ms <= 0f -> -1
+    ms < ROLL * .28f || (ms < ROLL && !gated) -> 0
+    ms < ROLL || blocked -> 1
+    else -> 2 + ((ms - ROLL) / RELAY).toInt().coerceAtMost(count.coerceIn(1, DISPLAY_PARTS) - 1)
 }
 
 // 条件が合わない例ではゲートで跳ね返り、装置には届かない。
@@ -113,7 +124,8 @@ private fun ramp(y: Float) = Path().apply {
 @Composable
 internal fun Karakuri(
     trigger: TriggerType, param: String, actions: List<ActionItem>, condition: ConstraintType,
-    height: Int = 148, enabled: Boolean = true, run: Long = 0L, preview: Boolean = false, blocked: Boolean = false
+    height: Int = 148, enabled: Boolean = true, run: Long = 0L, preview: Boolean = false, blocked: Boolean = false,
+    onStage: (Int) -> Unit = {}
 ) {
     val parts = remember(actions) { actions.take(DISPLAY_PARTS).map { it.type } }
     val dark = Palette.isDark
@@ -137,6 +149,10 @@ internal fun Karakuri(
             progress.animateTo(duration.toFloat(), tween(duration, easing = LinearEasing))
             progress.snapTo(0f)
         }
+    }
+    val report by rememberUpdatedState(onStage)
+    LaunchedEffect(blocked, condition, parts) {
+        snapshotFlow { stageAt(progress.value, blocked, condition != ConstraintType.NONE, parts.size) }.collect { report(it) }
     }
     val loaded = animateFloatAsState(if (enabled) 1f else 0f, tween(250, easing = settle), label = "玉の収納")
     val fit = remember { Animatable(1f) }

@@ -1,10 +1,6 @@
 package com.taigashinohara.kikkake
 
-import android.content.Context
 import android.os.Build
-import android.os.VibrationEffect
-import android.os.Vibrator
-import android.os.VibratorManager
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -18,7 +14,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -48,25 +44,69 @@ internal fun Template.previewTrigger(): String = when (trigger) {
 internal fun ActionItem.previewAction(): String = when (type) {
     ActionType.WAIT -> "${param}待つ"
     ActionType.REPEAT -> "直前の動作を計${param}"
-    ActionType.SILENT, ActionType.SCREEN_KEEP, ActionType.FLASHLIGHT, ActionType.CALENDAR_ADD -> Logic.shortAction(this)
+    ActionType.SILENT -> "着信音を消す" + if (param.isBlank()) "" else "（${param}に戻す）"
+    ActionType.SCREEN_KEEP, ActionType.FLASHLIGHT, ActionType.CALENDAR_ADD -> Logic.shortAction(this)
     ActionType.LAUNCH_APP -> "通知から${param.exampleAppName()}を開く"
     ActionType.VOLUME_UP -> "メディア音量を上げる"
     ActionType.CLIPBOARD_COPY -> if (Build.VERSION.SDK_INT >= 29) "通知からコピー" else type.label
     else -> type.label
 }
 
+// 絵と言葉を結ぶ一行。並びは絵と同じ「きっかけ → 条件の門 → やること」で、玉が通ると順に光る
+internal data class FlowWord(val text: String, val part: Part)
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun FlowStrip(trigger: FlowWord, gate: FlowWord?, actions: List<FlowWord>, stage: Int, modifier: Modifier = Modifier) {
+    @Composable
+    fun step(word: FlowWord, lit: Boolean, ink: Color, paper: Color) =
+        FeedChip(word.text, if (lit) ink else paper, if (lit) Palette.OnSolid else ink, word.part)
+    @Composable
+    fun arrow() = Text("→", Modifier.padding(top = 5.dp), color = Palette.InkSoft, fontSize = 13.sp)
+    FlowRow(modifier, horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        step(trigger, stage == 0, Palette.Pine, Palette.PineBg)
+        if (gate != null) {
+            arrow()
+            step(gate, stage == 1, Palette.Brick, Palette.BrickBg)
+        }
+        actions.forEachIndexed { index, action ->
+            arrow()
+            // 絵に描く台数より後ろの動作は、最後の装置と一緒に光らせる
+            step(action, stage - 2 == index.coerceAtMost(DISPLAY_PARTS - 1), Palette.Amber, Palette.AmberBg)
+        }
+    }
+}
+
 // 見本は絵と説明だけ。端末操作や保存の入口を持たない。
 @Composable
-internal fun TemplatePreview(template: Template, pulse: Long, modifier: Modifier = Modifier, onPreview: () -> Unit) {
-    Column(
-        modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Palette.CardWhite)
-            .semantics { contentDescription = "「${template.title}」の見本を動かす。絵だけで、保存や端末の操作はありません" }
-            .pressable(onClick = onPreview),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Karakuri(template.trigger, template.param, template.actions, template.constraintType, height = 116, run = pulse)
-        Text("▶ 見本を動かす（絵だけ）", Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-            fontSize = 14.sp, color = Palette.Link, fontWeight = FontWeight.Bold)
+internal fun TemplatePreview(template: Template, pulse: Long, modifier: Modifier = Modifier, showFlow: Boolean = pulse > 0, onPreview: () -> Unit) {
+    var stage by remember(template.macroName) { mutableIntStateOf(-1) }
+    var skipped by remember(template.macroName) { mutableLongStateOf(0L) }
+    var skipping by remember(template.macroName) { mutableStateOf(false) }
+    Column(modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Palette.CardWhite)) {
+        Column(
+            Modifier.fillMaxWidth()
+                .semantics { contentDescription = "「${template.title}」の見本を動かす。絵だけで、保存や端末の操作はありません" }
+                .pressable { skipping = false; onPreview() },
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Karakuri(template.trigger, template.param, template.actions, template.constraintType, height = 116,
+                run = pulse + skipped, blocked = skipping, onStage = { stage = it })
+            Text("▶ 見本を動かす（絵だけ）", Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                fontSize = 14.sp, color = Palette.Link, fontWeight = FontWeight.Bold)
+        }
+        if (showFlow) {
+            FlowStrip(FlowWord(template.previewTrigger(), template.trigger.part),
+                template.constraintType.part?.let { FlowWord(template.constraintType.label, it) },
+                template.actions.map { FlowWord(it.previewAction(), it.type.part) }, stage, Modifier.padding(horizontal = 12.dp).padding(bottom = 12.dp))
+            if (template.constraintType != ConstraintType.NONE) {
+                if (skipping) Text("「${template.constraintType.label}」に合わないと、門で止まります。",
+                    Modifier.padding(horizontal = 12.dp).padding(bottom = 12.dp), color = Palette.Ink, fontSize = 14.sp, lineHeight = 21.sp)
+                else Text("条件に合わないときを見る",
+                    Modifier.pressable { skipping = true; skipped++ }.tapTarget().padding(horizontal = 12.dp),
+                    color = Palette.Link, fontWeight = FontWeight.Bold, fontSize = 13.sp, lineHeight = 20.sp)
+            }
+        }
     }
 }
 
@@ -80,7 +120,7 @@ internal fun TemplateSetup(missingKeys: Set<String>) {
             fontWeight = FontWeight.Bold, fontSize = 13.sp, lineHeight = 20.sp)
     }
     if ("exact" in missingKeys) {
-        Text("「正確なアラーム」は任意です。許可しないと時刻がずれることがあります。",
+        Text("動く時刻がずれることがあります。",
             color = Palette.InkSoft, fontSize = 13.sp, lineHeight = 20.sp)
     }
 }
@@ -112,14 +152,15 @@ internal fun TrialCard(
         pulse++
     }
 
+    FirstTry(onNext = { choose(nightSample) })
     Column(Modifier.fillMaxWidth().panel(20, Palette.PineBg).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text("どんなときに使いたい？", color = Palette.Pine, fontWeight = FontWeight.Bold, fontSize = 18.sp)
-        Text("選ぶと絵だけが動きます。保存も許可もいりません。", color = Palette.InkSoft, fontSize = 14.sp, lineHeight = 21.sp)
         TrialChoice("夜に音が鳴って困る", Part.MOON, selection == nightSample.macroName) { choose(nightSample) }
         TrialChoice("電池の減りが気になる", Part.LOW, battery) { choose(batterySample) }
-        TemplatePreview(sample, pulse, Modifier.bringIntoViewRequester(preview)) { choose(sample) }
-        if (selection.isNotEmpty()) {
+        // 選んだら、見本から追加ボタンまでをまとめて見える位置へ送る
+        if (selection.isNotEmpty()) Column(Modifier.bringIntoViewRequester(preview), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            TemplatePreview(sample, pulse) { choose(sample) }
             if (battery) {
                 Text("電池残量が20%以下に下がったら、画面を暗くして通知します。",
                     color = Palette.Ink, fontSize = 15.sp, lineHeight = 23.sp)
@@ -147,7 +188,6 @@ internal fun TrialCard(
             }
         }
     }
-    VibrationTrial()
 }
 
 @Composable
@@ -161,33 +201,4 @@ private fun TrialChoice(label: String, icon: Part, active: Boolean, onSelect: ()
         Text(label, Modifier.weight(1f), color = Palette.Ink, fontWeight = FontWeight.Bold, fontSize = 15.sp)
         if (active) PartIcon(Part.CHECK, Palette.Pine, 18)
     }
-}
-
-// 本物の振動は、見本・自動化の実行・権限の要求とは独立した、本人が押した時の1回だけ。
-@Composable
-private fun VibrationTrial() {
-    val context = LocalContext.current
-    var hint by remember { mutableStateOf("この端末で1回だけ。設定は変わりません。") }
-    Row(Modifier.fillMaxWidth().panel(16, Palette.CardWhite).pressable {
-        hint = if (vibrateOnce(context)) "振動がないときは、端末の振動設定を確認してください。"
-            else "この端末では振動を試せません。"
-    }.padding(14.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-        PartIcon(Part.VIBRATE, Palette.Amber)
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text("短い振動を試す", color = Palette.Ink, fontWeight = FontWeight.Bold, fontSize = 15.sp)
-            Text(hint, color = Palette.InkSoft, fontSize = 13.sp, lineHeight = 19.sp)
-        }
-    }
-}
-
-@Suppress("DEPRECATION")
-private fun vibrateOnce(context: Context): Boolean = try {
-    val vibrator = if (Build.VERSION.SDK_INT >= 31) context.getSystemService(VibratorManager::class.java)?.defaultVibrator
-        else context.getSystemService(Vibrator::class.java)
-    if (vibrator != null && vibrator.hasVibrator()) {
-        vibrator.vibrate(VibrationEffect.createOneShot(80L, VibrationEffect.DEFAULT_AMPLITUDE))
-        true
-    } else false
-} catch (_: SecurityException) {
-    false
 }
