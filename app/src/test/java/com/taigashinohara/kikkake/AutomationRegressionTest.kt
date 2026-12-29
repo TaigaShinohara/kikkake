@@ -470,4 +470,16 @@ class AutomationRegressionTest {
         assertEquals("ok", Engine.execute(app, macro).status)
         assertEquals(listOf(false, true), state.runsFor(macro.id).map { it.manual })
     }
+
+    // 見守りを始めた時点の Wi-Fi で「つないだら」が動いていた（アプリの更新直後にも動いた）
+    @Test fun wifiAlreadyConnectedWhenWatchingStartsDoesNotCountAsJoining() {
+        val watch = WifiWatch(setOf("家の回線"))
+        assertEquals(WifiNews.NONE, watch.note("家の回線", null))
+        assertEquals(WifiNews.NONE, watch.note("家の回線", "MyHome"))
+        assertEquals(WifiNews.NONE, watch.note("家の回線", "MyHome"))
+        watch.lost("家の回線")
+        assertEquals(WifiNews.JOINED, watch.note("つなぎ直した回線", null))
+        assertEquals(WifiNews.NAMED, watch.note("つなぎ直した回線", "MyHome"))
+        assertEquals(WifiNews.NONE, watch.note("つなぎ直した回線", "MyHome"))
+    }
 }

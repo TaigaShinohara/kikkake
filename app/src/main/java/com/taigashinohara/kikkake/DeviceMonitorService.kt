@@ -44,6 +44,28 @@ internal val TriggerType.needsDeviceMonitor: Boolean
         else -> false
     }
 
+internal enum class WifiNews { NONE, JOINED, NAMED }
+
+// つながった Wi-Fi と、その名前を覚える。始めからつながっていた分は、最初に読めた名前も覚えるだけにする
+internal class WifiWatch<N>(connected: Set<N>) {
+    private val names = connected.associateWith<N, String?> { null }.toMutableMap()
+    private val silent = connected.toMutableSet()
+
+    fun note(network: N, reported: String?): WifiNews {
+        val isNew = network !in names
+        val before = names[network]
+        names[network] = reported ?: before
+        return when {
+            isNew -> WifiNews.JOINED
+            reported == null || reported == before -> WifiNews.NONE
+            silent.remove(network) -> WifiNews.NONE
+            else -> WifiNews.NAMED
+        }
+    }
+
+    fun lost(network: N) { names.remove(network); silent.remove(network) }
+}
+
 class DeviceMonitorService : Service() {
     private val handler = Handler(Looper.getMainLooper())
     private val connectivity by lazy { getSystemService(ConnectivityManager::class.java) }
@@ -57,8 +79,7 @@ class DeviceMonitorService : Service() {
     private var previousHeadset: Boolean? = null
     private var previousBattery: Int? = null
     private var lastPlugged = 0
-    private val wifiNames = mutableMapOf<Network, String?>()
-    private var acceptWifi = false
+    private var wifi = WifiWatch<Network>(emptySet())
     private var usageThread: HandlerThread? = null
     private var usageHandler: Handler? = null
 
@@ -101,7 +122,7 @@ class DeviceMonitorService : Service() {
         }
 
         override fun onLost(network: Network) {
-            wifiNames.remove(network)
+            wifi.lost(network)
         }
     }
 
@@ -236,14 +257,17 @@ class DeviceMonitorService : Service() {
         previousPower = Engine.isCharging(this)
         registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))?.let { rememberPlug(it) }
         ContextCompat.registerReceiver(this, signals, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
-        acceptWifi = false
-        wifiNames.clear()
+        // 見守りを始めた時点でつながっている Wi-Fi は「つないだ」に数えない。登録直後の知らせは遅れて届くので、先に控える
+        @Suppress("DEPRECATION")
+        val connected = connectivity.allNetworks.filter {
+            connectivity.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+        }
+        wifi = WifiWatch(connected.toSet())
         connectivity.registerNetworkCallback(
             NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI).build(),
             networkCallback,
             handler
         )
-        handler.post { acceptWifi = true }
         registered = true
         // 今の状態だけ覚えて、開始直後には発火させない。このあとの変化は受信で即時に動く
         Engine.checkStateEdges(this)
@@ -259,12 +283,11 @@ class DeviceMonitorService : Service() {
 
     // 既定の回線がモバイルでも、Wi-Fiにつながっていれば見る。名前が空の自動化は、どのWi-Fiでも動く
     private fun noteWifi(network: Network, reported: String?) {
-        val isNew = network !in wifiNames
-        val before = wifiNames[network]
-        wifiNames[network] = reported ?: before
-        if (!acceptWifi) return
-        if (isNew) Engine.enqueueWifi(this, wifiNames[network], includeUnfiltered = true)
-        else if (reported != null && reported != before) Engine.enqueueWifi(this, reported, includeUnfiltered = false)
+        when (wifi.note(network, reported)) {
+            WifiNews.JOINED -> Engine.enqueueWifi(this, reported, includeUnfiltered = true)
+            WifiNews.NAMED -> Engine.enqueueWifi(this, reported, includeUnfiltered = false)
+            WifiNews.NONE -> Unit
+        }
     }
 
     private fun onPower(power: Boolean) {
