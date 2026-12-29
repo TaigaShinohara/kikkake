@@ -1,5 +1,11 @@
 package com.taigashinohara.kikkake
 
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.net.TransportInfo
+import android.net.wifi.WifiInfo
+import org.robolectric.shadows.ShadowNetwork
+import org.robolectric.shadows.ShadowNetworkCapabilities
 import android.Manifest
 import android.app.Application
 import android.app.Notification
@@ -310,6 +316,56 @@ class BackgroundReliabilityTest {
         }
         return false
     }
+
+    // 見守りを始めた時点の Wi-Fi では動かさず、つなぎ直したら1回だけ動かす。名前つきも「どれでも」も同じ
+    @Test
+    fun wifiAutomationsWaitForARealConnectionAfterWatchingStarts() {
+        shadowOf(app).grantPermissions(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_BACKGROUND_LOCATION)
+        val connectivity = app.getSystemService(ConnectivityManager::class.java)
+        val shadow = shadowOf(connectivity)
+        fun wifi(name: String?): NetworkCapabilities = ShadowNetworkCapabilities.newInstance().also {
+            shadowOf(it).addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+            if (name != null) {
+                val info = WifiInfo.Builder().setSsid(name.toByteArray()).build()
+                NetworkCapabilities::class.java.getMethod("setTransportInfo", TransportInfo::class.java).invoke(it, info)
+            }
+        }
+        val macros = listOf("*", "MyHome", "Office").mapIndexed { i, name ->
+            Macro(81L + i, "Wi-Fi$i", TriggerType.WIFI_CONNECTED, name, listOf(ActionItem(ActionType.VIBRATE)), enabled = true)
+        }
+        store.save(macros)
+        StateStore(app).deviceMonitoringEnabled = true
+        shadow.clearAllNetworks()
+        val before = ShadowNetwork.newInstance(701)
+        shadow.addNetwork(before, null)
+        shadow.setNetworkCapabilities(before, wifi(null))
+        val start = macroRuns()
+
+        val service = Robolectric.buildService(DeviceMonitorService::class.java, Intent(app, DeviceMonitorService::class.java))
+            .create().startCommand(0, 1)
+        shadowOf(android.os.Looper.getMainLooper()).idle()
+        val callback = shadow.networkCallbacks.single()
+        // 本物の端末では、登録前からの回線の知らせが受け付け開始より遅れて届く
+        callback.onAvailable(before)
+        callback.onCapabilitiesChanged(before, wifi(null))
+        callback.onCapabilitiesChanged(before, wifi("MyHome"))
+        callback.onCapabilitiesChanged(before, wifi("MyHome"))
+        assertEquals("始めからの Wi-Fi で動いた", start, macroRuns())
+
+        callback.onLost(before)
+        val again = ShadowNetwork.newInstance(702)
+        callback.onAvailable(again)
+        assertEquals("どの Wi-Fi でも動く分だけ", start + 1, macroRuns())
+        callback.onCapabilitiesChanged(again, wifi("MyHome"))
+        callback.onCapabilitiesChanged(again, wifi("MyHome"))
+        assertEquals("名前の合う分が1回だけ加わる", start + 2, macroRuns())
+        service.destroy()
+    }
+
+    // 終わった分も含めて、自動化が動かされた回数を数える
+    private fun macroRuns(): Int = Executors.newSingleThreadExecutor().submit<List<WorkInfo>> {
+        WorkManager.getInstance(app).getWorkInfosByTag(MacroRunWorker::class.java.name).get(5, TimeUnit.SECONDS)
+    }.get(8, TimeUnit.SECONDS).size
 
     private fun workCount(): Int = Executors.newSingleThreadExecutor().submit<List<WorkInfo>> {
         WorkManager.getInstance(app).getWorkInfos(
