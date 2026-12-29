@@ -102,6 +102,30 @@ class FirstTryTest {
         assertTrue(vibrated)
     }
 
+    @Test fun unpluggingMovesThePhoneOnlyWhenItWasSet() {
+        battery(BatteryManager.BATTERY_PLUGGED_USB)
+        launch()
+        tap("ケーブルを抜いたら")
+        fun unplug() {
+            battery(0)
+            app.sendBroadcast(Intent(Intent.ACTION_POWER_DISCONNECTED))
+            shadowOf(android.os.Looper.getMainLooper()).idle(); settle(); pass(2_000)
+        }
+        unplug()
+        assertFalse("仕掛ける前に抜いても動かさない", vibrated)
+        rule.onNodeWithText("先に「仕掛ける」を押してください。").assertIsDisplayed()
+        shot("try_early")
+        battery(BatteryManager.BATTERY_PLUGGED_USB)
+        app.sendBroadcast(Intent(Intent.ACTION_POWER_CONNECTED))
+        shadowOf(android.os.Looper.getMainLooper()).idle(); settle()
+        tap("仕掛ける")
+        rule.onNodeWithText("ケーブルを抜いてみて").assertIsDisplayed()
+        rule.onNodeWithText("先に「仕掛ける」を押してください。").assertDoesNotExist()
+        unplug()
+        rule.onNodeWithText("ケーブルを抜いたので、スマホがふるえました。").assertIsDisplayed()
+        assertTrue(vibrated)
+    }
+
     @Test fun cancellingOrLeavingNeverMovesThePhone() {
         launch()
         tap("仕掛ける"); pass(4_000); tap("やめる"); pass(15_000)

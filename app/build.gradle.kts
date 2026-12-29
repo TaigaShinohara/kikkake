@@ -36,8 +36,8 @@ android {
         applicationId = "com.taigashinohara.kikkake"
         minSdk = 26
         targetSdk = 36
-        versionCode = 60
-        versionName = "2.21.0"
+        versionCode = 61
+        versionName = "2.22.0"
     }
     signingConfigs {
         if (hasSigningKey) {
@@ -75,6 +75,10 @@ android {
 // android-all の取得方法（オフライン種まき）は run-tests.sh 側で指定する
 tasks.withType<Test>().configureEach {
     maxHeapSize = "1536m"
+    // Robolectric の android-all は、Google が配る Maven Central の公式ミラーから取る。
+    // CI の共有IPでは本家に断られ、テストが始まる前に全滅することがある（2026-12-27）
+    systemProperty("robolectric.dependency.repo.id", "google-maven-central")
+    systemProperty("robolectric.dependency.repo.url", "https://maven-central.storage-download.googleapis.com/maven2/")
     // スクショのゴールデン照合／再記録の切り替え。run-tests.sh が -Proborazzi.test.verify=true などで渡す
     listOf("roborazzi.test.verify", "roborazzi.test.record").forEach { key ->
         providers.gradleProperty(key).orNull?.let { systemProperty(key, it) }

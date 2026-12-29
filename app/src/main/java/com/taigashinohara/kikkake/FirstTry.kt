@@ -75,6 +75,8 @@ internal fun FirstTry(onNext: (() -> Unit)? = null) {
     var muted by remember { mutableStateOf(context.mediaMuted()) }
     var waitForPlug by remember { mutableStateOf(true) }
     var phase by remember { mutableStateOf(TryPhase.CHOOSE) }
+    // 仕掛ける前に抜き差しした。何も起きない理由をその場で伝える
+    var early by remember { mutableStateOf(false) }
     var left by remember { mutableIntStateOf(TRY_SECONDS) }
     var stopped by remember { mutableStateOf(false) }
     var pulse by remember { mutableLongStateOf(0L) }
@@ -86,7 +88,10 @@ internal fun FirstTry(onNext: (() -> Unit)? = null) {
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context, intent: Intent) {
                 if (intent.action == VOLUME_CHANGED) muted = context.mediaMuted()
-                else plugged = intent.action == Intent.ACTION_POWER_CONNECTED
+                else {
+                    plugged = intent.action == Intent.ACTION_POWER_CONNECTED
+                    if (cable && phase == TryPhase.CHOOSE) early = true
+                }
             }
         }
         ContextCompat.registerReceiver(context, receiver, IntentFilter().apply {
@@ -148,6 +153,7 @@ internal fun FirstTry(onNext: (() -> Unit)? = null) {
         waitForPlug = !plugged
         left = TRY_SECONDS
         stopped = false
+        early = false
         phase = TryPhase.WAITING
     }
 
@@ -169,7 +175,7 @@ internal fun FirstTry(onNext: (() -> Unit)? = null) {
                     Text("1つ仕掛けてみよう", color = Palette.Ink, fontWeight = FontWeight.Bold, fontSize = 20.sp)
                     Text("スマホが1回だけ動きます。保存も許可も不要です。", color = Palette.InkSoft, fontSize = 14.sp, lineHeight = 21.sp)
                     TryChoices("きっかけ") {
-                        Chip("${TRY_SECONDS}秒たったら", !cable, Palette.Pine, onClick = { cable = false }, horizontal = 12.dp, fontSize = 14.sp, part = Part.CLOCK)
+                        Chip("${TRY_SECONDS}秒たったら", !cable, Palette.Pine, onClick = { cable = false; early = false }, horizontal = 12.dp, fontSize = 14.sp, part = Part.CLOCK)
                         Chip(if (plugged) "ケーブルを抜いたら" else "ケーブルを挿したら", cable, Palette.Pine,
                             onClick = { cable = true; gate = false }, horizontal = 12.dp, fontSize = 14.sp, part = if (plugged) Part.UNPLUG else Part.PLUG)
                     }
@@ -179,6 +185,9 @@ internal fun FirstTry(onNext: (() -> Unit)? = null) {
                     }
                     if (voice && muted) Text("メディア音量が0です。上げると聞こえます。", color = Palette.Brick,
                         fontWeight = FontWeight.Bold, fontSize = 14.sp, lineHeight = 21.sp)
+                    if (early) Text("先に「仕掛ける」を押してください。", color = Palette.Brick,
+                        fontWeight = FontWeight.Bold, fontSize = 14.sp, lineHeight = 21.sp,
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
                     PrimaryButton("仕掛ける", Modifier.fillMaxWidth()) { start() }
                 }
                 TryPhase.WAITING, TryPhase.ROLLING -> {
